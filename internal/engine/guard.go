@@ -299,8 +299,9 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 			}
 		}
 		// Apply Win32 soft working-set quota ceiling (Flags=0, non-hard) on rebound-prone or
-		// storm-throttled idle background hogs so MmWorkingSetManager holds them gently in Ring 0.
-		if wantMem && !st.SoftWSCapped && (e.isReboundProne(p.Name) || st.StormThrottled) && p.WorkingSet >= 64<<20 {
+		// storm-throttled idle background hogs (or heavy >=256 MB hogs under Tier 2+ pressure).
+		if wantMem && !st.SoftWSCapped && (e.isReboundProne(p.Name) || st.StormThrottled) &&
+			(tier >= 2 || st.StormThrottled || p.WorkingSet >= 256<<20) && p.WorkingSet >= 64<<20 {
 			capBytes := p.WorkingSet / 2
 			if capBytes < 48<<20 {
 				capBytes = 48 << 20
@@ -312,7 +313,7 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 				st.SoftWSCapped = true
 			}
 		}
-		if wantEco && !st.EcoQoS && (tier >= 3 || orphanSet[pid] || (!st.ManagedAt.IsZero() && s.At.Sub(st.ManagedAt) >= 5*time.Minute)) {
+		if wantEco && !st.EcoQoS && (tier >= 2 || orphanSet[pid] || st.StormThrottled || (p.WorkingSet >= 150<<20 && !st.ManagedAt.IsZero() && s.At.Sub(st.ManagedAt) >= 8*time.Minute)) {
 			if err := proc.SetEcoQoS(pid, true); err == nil {
 				st.EcoQoS = true
 			}
@@ -406,7 +407,7 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 				deniedCount++
 			}
 		}
-		if wantEco {
+		if wantEco && (tier >= 2 || orphanSet[p.PID] || p.WorkingSet >= 150<<20) {
 			if err := proc.SetEcoQoS(p.PID, true); err == nil {
 				st.EcoQoS = true
 			} else {

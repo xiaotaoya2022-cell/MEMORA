@@ -1302,7 +1302,7 @@ const dashboardHTML = `<!doctype html>
     .wl-chip {
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: 5px;
       padding: 2px 7px;
       border-radius: 6px;
       background: #ecfdf5;
@@ -1310,6 +1310,18 @@ const dashboardHTML = `<!doctype html>
       color: #047857;
       font-size: 11px;
       font-weight: 600;
+    }
+    .wl-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #94a3b8;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .wl-dot.active {
+      background: #10b981;
+      box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.18);
     }
     .wl-chip button {
       border: none;
@@ -1940,7 +1952,8 @@ const dashboardHTML = `<!doctype html>
                 <div class="whitelist-bar">
                   <div class="whitelist-bar-top">
                     <span id="whitelist-title-text" style="font-size:12px;font-weight:700;color:#047857">进程白名单（永不收紧/降档/压制）</span>
-                    <input class="mini-input" id="inp-wl-name" style="flex:1;min-width:150px" placeholder="输入进程名加入白名单，如 OmniCode.exe" onkeydown="if(event.key==='Enter')addWhitelistFromInput()" />
+                    <input class="mini-input" id="inp-wl-name" list="wl-proc-datalist" style="flex:1;min-width:150px" placeholder="输入或选择任意运行中进程（支持省略 .exe，如 QuickLook）" onkeydown="if(event.key==='Enter')addWhitelistFromInput()" />
+                    <datalist id="wl-proc-datalist"></datalist>
                     <button class="btn-sm" id="btn-add-wl-btn" onclick="addWhitelistFromInput()">+ 添加白名单</button>
                   </div>
                   <div class="whitelist-chips" id="whitelist-chips"></div>
@@ -2190,7 +2203,7 @@ const dashboardHTML = `<!doctype html>
         btn_restore_all: "全部释放",
         inp_search_ph: "搜索进程名或 PID...",
         whitelist_title: "进程白名单（永不收紧/降档/压制）",
-        inp_wl_ph: "输入进程名加入白名单，如 OmniCode.exe",
+        inp_wl_ph: "输入或选择任意运行中进程（支持省略 .exe，如 QuickLook）",
         btn_add_wl: "+ 添加白名单",
         filter_all: "全部",
         filter_storm: "风暴压制中",
@@ -2339,7 +2352,7 @@ const dashboardHTML = `<!doctype html>
         btn_restore_all: "Release All",
         inp_search_ph: "Search process or PID...",
         whitelist_title: "Whitelist (Protected)",
-        inp_wl_ph: "Add process to whitelist, e.g. OmniCode.exe",
+        inp_wl_ph: "Type or pick any running process (e.g. QuickLook or QuickLook.exe)",
         btn_add_wl: "+ Whitelist",
         filter_all: "All",
         filter_storm: "Storm Suppressed",
@@ -3597,6 +3610,18 @@ const dashboardHTML = `<!doctype html>
           actionBtns.push('<button class="btn-sm btn-danger" onclick="doSuppressStorms()">' + SVG.zap + '<span>' + (isEn ? 'Throttle High-Handle Hosts' : '立即压制高句柄泄漏宿主') + '</span></button>');
         }
         actionBtns.push('<button class="btn-sm" onclick="doDeepScan()">' + SVG.search + '<span>' + (isEn ? 'Rescan Drivers (.sys)' : '重新扫描本机驱动 (.sys)') + '</span></button>');
+        actionBtns.push('<button class="btn-sm" id="btn-probe-kernel-leak" onclick="doProbeKernelLeak()">' + SVG.zap + '<span>' + (isEn ? '5s Kernel Release Self-Test' : '5秒实测内核回收率') + '</span></button>');
+
+        if (window.__lastKernelProbe) {
+          const kp = window.__lastKernelProbe;
+          const kpBg = kp.healthy ? "#ecfdf5" : "#fef2f2";
+          const kpBorder = kp.healthy ? "#a7f3d0" : "#fecaca";
+          const kpColor = kp.healthy ? "#065f46" : "#991b1b";
+          const kpMeta = isEn
+            ? ("Proc Tag: " + (kp.before_allocs || 0) + "/" + (kp.before_frees || 0) + " -> " + (kp.after_allocs || 0) + "/" + (kp.after_frees || 0) + " (+" + (kp.delta_allocs || 0) + " allocs, +" + (kp.delta_frees || 0) + " frees, " + Number(kp.release_rate_pct || 0).toFixed(1) + "% released)")
+            : ("Proc 池实测增量：" + (kp.before_allocs || 0) + "/" + (kp.before_frees || 0) + " → " + (kp.after_allocs || 0) + "/" + (kp.after_frees || 0) + "（新增 " + (kp.delta_allocs || 0) + " 次分配，仅释放 " + (kp.delta_frees || 0) + " 次，回收率 " + Number(kp.release_rate_pct || 0).toFixed(1) + "%）");
+          extraDiag.push('<div style="margin-top:6px;padding:6px 8px;border-radius:7px;background:' + kpBg + ';border:1px solid ' + kpBorder + ';color:' + kpColor + ';font-size:11.5px;line-height:1.45"><b>' + esc(kp.verdict || "") + '</b><div style="margin-top:2px;opacity:0.9">' + esc(kpMeta) + '</div></div>');
+        }
 
         const boxCls = mitigated ? "alert-amber" : "alert-red";
         const pillCls = mitigated ? "pill-amber" : "pill-red";
@@ -3822,11 +3847,13 @@ const dashboardHTML = `<!doctype html>
       const list = (latestState && latestState.managed_processes) || [];
       const stormList = (latestState && latestState.config && latestState.config.suppressed_spawners) || [];
       const wlList = (latestState && latestState.config && latestState.config.whitelist) || [];
+      const runningNames = (latestState && latestState.running_process_names) || [];
       const inRoster = {};
       stormList.forEach(n => { inRoster[String(n).toLowerCase()] = true; });
       const inWL = {};
       wlList.forEach(n => { inWL[String(n).toLowerCase()] = true; });
-      renderWhitelistChips(wlList);
+      syncWhitelistDatalist(runningNames);
+      renderWhitelistChips(wlList, runningNames);
 
       const q = (document.getElementById("proc-search").value || "").trim().toLowerCase();
       const filtered = list.filter(p => {
@@ -4020,26 +4047,74 @@ const dashboardHTML = `<!doctype html>
       }
     }
 
-    function renderWhitelistChips(list) {
+    function matchesWhitelistRule(procName, rule) {
+      const p = String(procName || "").trim().toLowerCase();
+      const r = String(rule || "").trim().toLowerCase();
+      if (!p || !r) return false;
+      if (p === r) return true;
+      if (r.endsWith("*")) {
+        const prefix = r.slice(0, -1);
+        return !!prefix && p.startsWith(prefix);
+      }
+      if (!r.includes(".")) return p === (r + ".exe");
+      return false;
+    }
+
+    function syncWhitelistDatalist(runningNames) {
+      const dl = document.getElementById("wl-proc-datalist");
+      if (!dl) return;
+      const list = Array.isArray(runningNames) ? runningNames : [];
+      const sig = list.join("|");
+      if (dl.dataset.sig === sig) return;
+      dl.dataset.sig = sig;
+      dl.innerHTML = list.map(n => '<option value="' + esc(n) + '"></option>').join("");
+    }
+
+    function renderWhitelistChips(list, runningNames) {
       const el = document.getElementById("whitelist-chips");
       if (!el) return;
+      const isEn = currentLang === "en-US";
       if (!list || list.length === 0) {
-        el.innerHTML = '<span class="card-sub">暂无手动白名单（点击下方进程行「+ 白名单」或上方输入进程名即可立即移出托管并永久保护）</span>';
+        el.innerHTML = '<span class="card-sub">' + (isEn ? 'No custom whitelist entries yet' : '暂无手动白名单（点击下方进程行「+ 白名单」或上方输入/选择任意进程即可永久保护）') + '</span>';
         return;
       }
-      el.innerHTML = list.map(n =>
-        '<span class="wl-chip">' + esc(n) +
-        '<button title="移出白名单" onclick="removeWhitelistName(\'' + esc(n).replace(/'/g, "\\'") + '\')">×</button></span>'
-      ).join("");
+      const running = Array.isArray(runningNames) ? runningNames : [];
+      el.innerHTML = list.map(n => {
+        const matchedCount = running.filter(rn => matchesWhitelistRule(rn, n)).length;
+        const dotCls = matchedCount > 0 ? "wl-dot active" : "wl-dot";
+        const dotTitle = matchedCount > 0
+          ? (isEn ? ("Active: matches " + matchedCount + " running process name(s)") : ("生效中：已匹配当前 " + matchedCount + " 类运行中进程"))
+          : (isEn ? "Saved: will protect automatically when started" : "已保存：进程启动后将自动永久保护");
+        return '<span class="wl-chip" title="' + esc(dotTitle) + '"><span class="' + dotCls + '"></span>' + esc(n) +
+          '<button title="' + (isEn ? 'Remove from whitelist' : '移出白名单') + '" onclick="removeWhitelistName(\'' + esc(n).replace(/'/g, "\\'") + '\')">×</button></span>';
+      }).join("");
     }
 
     async function addWhitelistName(name) {
+      const isEn = currentLang === "en-US";
       try {
         const data = await api("/api/whitelist", "POST", { action: "add", name: name });
-        renderState(data.state);
-        showToast(data.ok ? ("已将 " + name + " 加入白名单并立即恢复其正常优先级") : (name + " 已在白名单中"));
+        if (data && data.state) renderState(data.state);
+        const canon = (data && data.canonical_name) || name;
+        const matched = (data && data.matched_running) || 0;
+        const restored = (data && data.restored_count) || 0;
+        if (data && data.ok) {
+          if (matched > 0) {
+            showToast(isEn
+              ? ("Whitelisted " + canon + " (matched " + matched + " running, restored " + restored + ")")
+              : ("已加入白名单：" + canon + "（已命中 " + matched + " 个运行中进程" + (restored > 0 ? "，并立即恢复正常优先级" : "，已受永久保护") + "）"), 4500);
+          } else {
+            showToast(isEn
+              ? ("Whitelisted " + canon + " (currently not running; will protect on launch)")
+              : ("已加入白名单：" + canon + "（当前未运行，启动后将自动永久保护）"), 4500);
+          }
+        } else {
+          showToast(isEn
+            ? (canon + " is already whitelisted" + (matched > 0 ? " (matched " + matched + " running)" : ""))
+            : (canon + " 已在白名单中" + (matched > 0 ? "（当前已命中 " + matched + " 个运行中进程，已同步解除托管）" : "")), 4000);
+        }
       } catch (e) {
-        showToast("添加白名单失败: " + e.message);
+        showToast((isEn ? "Failed to add whitelist: " : "添加白名单失败: ") + e.message, 4500);
       }
     }
 
@@ -4229,6 +4304,26 @@ const dashboardHTML = `<!doctype html>
       } finally {
         if (btn) btn.disabled = false;
         if (txt) txt.textContent = t("btn_burst_capture");
+      }
+    }
+
+    async function doProbeKernelLeak() {
+      const isEn = currentLang === "en-US";
+      const btn = document.getElementById("btn-probe-kernel-leak");
+      if (btn) btn.disabled = true;
+      showToast(isEn ? "Running 5s kernel EPROCESS release probe (15 test processes)..." : "正在执行 5 秒内核回收率实测（派生 15 个空进程校验 Proc 池释放）...", 5000);
+      try {
+        const data = await api("/api/probe-kernel-leak", "POST", {});
+        if (data && data.probe) {
+          window.__lastKernelProbe = data.probe;
+          if (latestState) renderState(latestState);
+          showToast(data.probe.verdict || (isEn ? "Kernel probe completed" : "内核回收率实测完成"), 7000);
+        }
+      } catch (e) {
+        showToast((isEn ? "Kernel probe failed: " : "内核实测失败: ") + e.message, 5000);
+      } finally {
+        const b2 = document.getElementById("btn-probe-kernel-leak");
+        if (b2) b2.disabled = false;
       }
     }
 

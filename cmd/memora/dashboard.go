@@ -133,9 +133,10 @@ type dashboardState struct {
 	ManagedProcesses   []engine.ManagedProcessInfo `json:"managed_processes"`
 	RecentJournal      []journal.Entry             `json:"recent_journal"`
 	Ledger             ledgerDTO                   `json:"ledger"`
-	BloatCulprits      []bloatCulpritDTO           `json:"bloat_culprits"`
-	BaselineComparison baselineComparisonDTO       `json:"baseline_comparison"`
-	History            []historyPoint              `json:"history"`
+	BloatCulprits       []bloatCulpritDTO           `json:"bloat_culprits"`
+	BaselineComparison  baselineComparisonDTO       `json:"baseline_comparison"`
+	History             []historyPoint              `json:"history"`
+	RunningProcessNames []string                    `json:"running_process_names,omitempty"`
 }
 
 type toggleRequest struct {
@@ -232,6 +233,7 @@ func newDashboardServer(
 	mux.HandleFunc("/api/fix-kernel-leak", d.withAuth(d.handleFixKernelLeak))
 	mux.HandleFunc("/api/burst-spawners", d.withAuth(d.handleBurstSpawners))
 	mux.HandleFunc("/api/reset-leaker", d.withAuth(d.handleResetLeaker))
+	mux.HandleFunc("/api/probe-kernel-leak", d.withAuth(d.handleProbeKernelLeak))
 
 	d.server = &http.Server{
 		Handler:           mux,
@@ -448,10 +450,42 @@ func (d *dashboardServer) snapshotState() dashboardState {
 			RestraintRate: finiteFloat(lData.RestraintRate()),
 			AvgReclaimMB:  finiteFloat(lData.AvgReclaimMB()),
 		},
-		BloatCulprits:      culpritCopy,
-		BaselineComparison: baseCmp,
-		History:            histCopy,
+		BloatCulprits:       culpritCopy,
+		BaselineComparison:  baseCmp,
+		History:             histCopy,
+		RunningProcessNames: uniqueRunningProcessNames(d.lastProcs, 200),
 	}
+}
+
+func uniqueRunningProcessNames(procs []proc.Info, limit int) []string {
+	if len(procs) == 0 {
+		return nil
+	}
+	seen := make(map[string]string, len(procs))
+	for _, p := range procs {
+		if p.SessionID == 0 || p.PID <= 4 {
+			continue
+		}
+		nm := strings.TrimSpace(p.Name)
+		if nm == "" {
+			continue
+		}
+		low := strings.ToLower(nm)
+		if _, ok := seen[low]; !ok {
+			seen[low] = nm
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for _, nm := range seen {
+		out = append(out, nm)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i]) < strings.ToLower(out[j])
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 func finiteFloat(v float64) float64 {
@@ -1309,31 +1343,39 @@ if ($unloadedIdleDrvs.Count -gt 0) {
   $actions.Add("已免重启热卸载 $($unloadedIdleDrvs.Count) 个闲置第三方内核钩子驱动 (" + ($unloadedIdleDrvs -join ', ') + ") 并设为按需加载")
 }
 
-# Safely place Git\mingw64\bin ahead of Git\bin in User PATH so git.exe runs directly
-# in 1 process instead of 2 (-50% process creation overhead, zero shadow on System32 tools).
+# Safely place Git\mingw64\bin ahead of Git\bin/Git\cmd in both Machine and User PATH
+# so git.exe runs directly in 1 process instead of 2 (-50% process creation overhead).
 $mingwBin = Join-Path $env:ProgramFiles 'Git\mingw64\bin'
 $gitBin = Join-Path $env:ProgramFiles 'Git\bin'
 $gitCmd = Join-Path $env:ProgramFiles 'Git\cmd'
 if ((Test-Path (Join-Path $mingwBin 'git.exe')) -and (Test-Path (Join-Path $gitBin 'git.exe'))) {
-  $uPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-  if ($uPath) {
-    $parts = $uPath -split ';' | Where-Object { $_.Trim() -ne '' }
-    $mingwIdx = -1; $shimIdx = -1
-    for ($i = 0; $i -lt $parts.Count; $i++) {
-      $c = $parts[$i].Trim().TrimEnd('\')
-      if ($c -ieq $mingwBin -and $mingwIdx -lt 0) { $mingwIdx = $i }
-      if (($c -ieq $gitBin -or $c -ieq $gitCmd) -and $shimIdx -lt 0) { $shimIdx = $i }
-    }
-    if ($shimIdx -ge 0 -and ($mingwIdx -lt 0 -or $mingwIdx -gt $shimIdx)) {
-      $newParts = New-Object System.Collections.Generic.List[string]
+  $optScopes = New-Object System.Collections.Generic.List[string]
+  foreach ($scope in @('Machine', 'User')) {
+    $rawPath = [Environment]::GetEnvironmentVariable('Path', $scope)
+    if ($rawPath) {
+      $parts = $rawPath -split ';' | Where-Object { $_.Trim() -ne '' }
+      $mingwIdx = -1; $shimIdx = -1
       for ($i = 0; $i -lt $parts.Count; $i++) {
-        if ($i -eq $shimIdx) { $newParts.Add($mingwBin) }
-        if ($mingwIdx -ge 0 -and $i -eq $mingwIdx) { continue }
-        $newParts.Add($parts[$i])
+        $c = $parts[$i].Trim().TrimEnd('\')
+        if ($c -ieq $mingwBin -and $mingwIdx -lt 0) { $mingwIdx = $i }
+        if (($c -ieq $gitBin -or $c -ieq $gitCmd) -and $shimIdx -lt 0) { $shimIdx = $i }
       }
-      [Environment]::SetEnvironmentVariable('Path', ($newParts -join ';'), 'User')
-      $actions.Add("已优化用户 PATH 对齐 Git\mingw64\bin 直连（后续 Git 调用减半子进程派生）")
+      if ($shimIdx -ge 0 -and ($mingwIdx -lt 0 -or $mingwIdx -gt $shimIdx)) {
+        $newParts = New-Object System.Collections.Generic.List[string]
+        for ($i = 0; $i -lt $parts.Count; $i++) {
+          if ($i -eq $shimIdx) { $newParts.Add($mingwBin) }
+          if ($mingwIdx -ge 0 -and $i -eq $mingwIdx) { continue }
+          $newParts.Add($parts[$i])
+        }
+        try {
+          [Environment]::SetEnvironmentVariable('Path', ($newParts -join ';'), $scope)
+          $optScopes.Add($scope)
+        } catch {}
+      }
     }
+  }
+  if ($optScopes.Count -gt 0) {
+    $actions.Add("已优化 " + ($optScopes -join '+') + " PATH 对齐 Git\mingw64\bin 直连（后续 Git 调用减半子进程派生）")
   }
 }
 
@@ -1576,6 +1618,26 @@ func (d *dashboardServer) handleStormList(w http.ResponseWriter, r *http.Request
 	})
 }
 
+func (d *dashboardServer) handleProbeKernelLeak(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	res, err := engine.RunKernelReleaseProbe(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	res.ReleaseRatePct = finiteFloat(res.ReleaseRatePct)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"probe": res,
+	})
+}
+
 func (d *dashboardServer) handleWhitelist(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1586,11 +1648,14 @@ func (d *dashboardServer) handleWhitelist(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	var addRes engine.WhitelistAddResult
 	ok := false
+	isAdd := strings.EqualFold(strings.TrimSpace(req.Action), "add")
 	err := d.runOnEngine(func(eng *engine.Engine) {
 		switch strings.ToLower(strings.TrimSpace(req.Action)) {
 		case "add":
-			ok = eng.AddWhitelist(req.Name)
+			addRes = eng.AddWhitelistDetailed(req.Name)
+			ok = addRes.Added
 		case "remove":
 			ok = eng.RemoveWhitelist(req.Name)
 		}
@@ -1604,10 +1669,16 @@ func (d *dashboardServer) handleWhitelist(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ok":    ok,
 		"state": d.snapshotState(),
-	})
+	}
+	if isAdd {
+		resp["canonical_name"] = addRes.CanonicalName
+		resp["matched_running"] = addRes.MatchedRunning
+		resp["restored_count"] = addRes.RestoredCount
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func aggregateJournalTargets(entries []journal.Entry, adaptiveProcs []string, topN int) (map[string]*bloatCulpritDTO, []bloatCulpritDTO) {

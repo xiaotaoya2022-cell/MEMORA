@@ -782,34 +782,63 @@ func (e *Engine) SuppressedSpawners() []string {
 	return out
 }
 
+// WhitelistAddResult describes the outcome and live process impact of adding a whitelist rule.
+type WhitelistAddResult struct {
+	Added          bool   `json:"added"`
+	CanonicalName  string `json:"canonical_name"`
+	MatchedRunning int    `json:"matched_running"`
+	RestoredCount  int    `json:"restored_count"`
+}
+
 // AddWhitelist adds a process name to the user whitelist (never trimmed, downgraded, or
 // storm-suppressed), immediately restores any matching managed processes, and removes it
 // from suppressed_spawners if present.
 func (e *Engine) AddWhitelist(name string) bool {
+	return e.AddWhitelistDetailed(name).Added
+}
+
+// AddWhitelistDetailed adds a process name or wildcard rule (e.g. "quicklook",
+// "quicklook.exe", or "powertoys.*") to the user whitelist, immediately restores any
+// matching managed/frozen processes, and reports exact match & restore counts.
+func (e *Engine) AddWhitelistDetailed(name string) WhitelistAddResult {
 	clean := strings.ToLower(strings.TrimSpace(name))
 	if clean == "" {
-		return false
+		return WhitelistAddResult{}
 	}
+	if !strings.HasSuffix(clean, "*") && !strings.Contains(clean, ".") {
+		clean += ".exe"
+	}
+
+	procs, _, _ := proc.ListAll()
+	matchedRunning := 0
+	for _, p := range procs {
+		if matchesProcessRule(p.Name, clean) {
+			matchedRunning++
+		}
+	}
+
+	already := false
 	for _, w := range e.cfg.Whitelist {
 		if strings.EqualFold(strings.TrimSpace(w), clean) {
-			return false
+			already = true
+			break
 		}
 	}
-	e.cfg.Whitelist = append(e.cfg.Whitelist, clean)
-
-	// Remove from suppressed_spawners if present so whitelist takes precedence cleanly.
-	filtered := make([]string, 0, len(e.cfg.SuppressedSpawners))
-	for _, s := range e.cfg.SuppressedSpawners {
-		if !strings.EqualFold(strings.TrimSpace(s), clean) {
-			filtered = append(filtered, s)
+	if !already {
+		e.cfg.Whitelist = append(e.cfg.Whitelist, clean)
+		filtered := make([]string, 0, len(e.cfg.SuppressedSpawners))
+		for _, s := range e.cfg.SuppressedSpawners {
+			if !matchesProcessRule(s, clean) {
+				filtered = append(filtered, s)
+			}
 		}
+		e.cfg.SuppressedSpawners = filtered
+		_ = config.Save(e.cfg)
 	}
-	e.cfg.SuppressedSpawners = filtered
-	_ = config.Save(e.cfg)
 
 	restores := 0
 	for pid, st := range e.softState {
-		if strings.EqualFold(st.Name, clean) {
+		if matchesProcessRule(st.Name, clean) {
 			restoreProcessControls(pid, st)
 			delete(e.softState, pid)
 			restores++
@@ -817,16 +846,23 @@ func (e *Engine) AddWhitelist(name string) bool {
 	}
 	e.afkMu.Lock()
 	for pid, frozenName := range e.afkFrozenPIDs {
-		if strings.EqualFold(frozenName, clean) {
+		if matchesProcessRule(frozenName, clean) {
 			_ = proc.ResumeProcess(pid)
 			delete(e.afkFrozenPIDs, pid)
+			delete(e.afkParentPIDs, pid)
+			restores++
 		}
 	}
 	e.afkMu.Unlock()
 	if e.lg != nil && restores > 0 {
 		e.lg.RecordSoft(0, restores)
 	}
-	return true
+	return WhitelistAddResult{
+		Added:          !already,
+		CanonicalName:  clean,
+		MatchedRunning: matchedRunning,
+		RestoredCount:  restores,
+	}
 }
 
 // RemoveWhitelist removes a process name from the user whitelist.
@@ -886,17 +922,31 @@ func (e *Engine) stepSmartSchedule(opts Options, s Sample, a *Assessment, family
 	maxBatch := 6
 
 	if tier < 2 {
-		if minWS < 64 {
-			minWS = 64
+		if a.AvailPct >= 35 {
+			if minWS < 180 {
+				minWS = 180
+			}
+			if idleReq < 5*time.Minute {
+				idleReq = 5 * time.Minute
+			}
+			if procCooldown < 8*time.Minute {
+				procCooldown = 8 * time.Minute
+			}
+			globalInterval = 60 * time.Second
+			maxBatch = 6
+		} else {
+			if minWS < 64 {
+				minWS = 64
+			}
+			if idleReq < 150*time.Second {
+				idleReq = 150 * time.Second
+			}
+			if procCooldown < 4*time.Minute {
+				procCooldown = 4 * time.Minute
+			}
+			globalInterval = 40 * time.Second
+			maxBatch = 6
 		}
-		if idleReq < 150*time.Second {
-			idleReq = 150 * time.Second
-		}
-		if procCooldown < 4*time.Minute {
-			procCooldown = 4 * time.Minute
-		}
-		globalInterval = 40 * time.Second
-		maxBatch = 6
 	} else if tier >= 3 {
 		if minWS > 20 {
 			minWS = 20
@@ -1529,14 +1579,15 @@ func isAFKBackgroundPollSpawner(name string) bool {
 	}
 }
 
-func (e *Engine) stepAFKSpawnFreeze(s Sample, a *Assessment, family map[uint32]bool, canAct bool) {
-	if !canAct || a.FullscreenQuiet || !e.cfg.Actions.SuppressSpawnStorm {
+func (e *Engine) stepAFKSpawnFreeze(s Sample, a *Assessment, family map[uint32]bool, guardActive bool) {
+	idleDur := proc.UserIdleDuration()
+	activeFullscreen := a.FullscreenQuiet && idleDur < 5*time.Minute
+	if !guardActive || activeFullscreen || !e.cfg.Actions.SuppressSpawnStorm {
 		e.resumeAllAFKFrozen()
 		a.AFKFrozenCount = 0
 		return
 	}
 
-	idleDur := proc.UserIdleDuration()
 	isDeepAFK := idleDur >= 3*time.Minute
 
 	alive := make(map[uint32]proc.Info, len(s.Procs))

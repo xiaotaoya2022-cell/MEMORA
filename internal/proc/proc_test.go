@@ -1,9 +1,11 @@
 package proc
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestListAllFindsSelfAndSystem(t *testing.T) {
@@ -115,4 +117,10 @@ func TestQoSAndFamilyHelpers(t *testing.T) {
 	if fam[10] || fam[60] {
 		t.Fatalf("shell host or unrelated child should not be protected: %+v", fam)
 	}
+}
+
+func TestCaptureBurstSpawners10ms(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = CaptureBurstSpawners(ctx, 150*time.Millisecond, 10*time.Millisecond, 0)
 }

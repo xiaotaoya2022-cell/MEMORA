@@ -2,12 +2,16 @@ package engine
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"memora/internal/config"
@@ -576,4 +580,107 @@ func diffShrunkProcesses(before, after []proc.Info, topN int) []ProcWSDelta {
 		deltas = deltas[:topN]
 	}
 	return deltas
+}
+
+// KernelReleaseProbeResult reports live Ring-0 EPROCESS reference-release health
+// measured by spawning short-lived processes and comparing Proc pool allocs vs frees.
+type KernelReleaseProbeResult struct {
+	SpawnedCount   int     `json:"spawned_count"`
+	BeforeAllocs   uint32  `json:"before_allocs"`
+	BeforeFrees    uint32  `json:"before_frees"`
+	AfterAllocs    uint32  `json:"after_allocs"`
+	AfterFrees     uint32  `json:"after_frees"`
+	DeltaAllocs    int64   `json:"delta_allocs"`
+	DeltaFrees     int64   `json:"delta_frees"`
+	ReleaseRatePct float64 `json:"release_rate_pct"`
+	Healthy        bool    `json:"healthy"`
+	DurationMS     int64   `json:"duration_ms"`
+	Verdict        string  `json:"verdict"`
+}
+
+func readProcPoolTagCounts() (allocs, frees uint32, ok bool) {
+	tags, err := winmem.ReadPoolTags()
+	if err != nil {
+		return 0, 0, false
+	}
+	for _, pt := range tags {
+		if pt.Tag == "Proc" {
+			return pt.NonPagedAllocs, pt.NonPagedFrees, true
+		}
+	}
+	return 0, 0, false
+}
+
+// RunKernelReleaseProbe spawns 15 hidden short-lived cmd.exe processes and measures
+// whether the NT kernel dereferences and frees their EPROCESS (Proc pool tag) objects.
+func RunKernelReleaseProbe(ctx context.Context) (KernelReleaseProbeResult, error) {
+	started := time.Now()
+	bAllocs, bFrees, ok := readProcPoolTagCounts()
+	if !ok {
+		return KernelReleaseProbeResult{}, fmt.Errorf("unable to read kernel Proc pool tag")
+	}
+
+	const count = 15
+	spawned := 0
+	for i := 0; i < count; i++ {
+		if ctx.Err() != nil {
+			break
+		}
+		cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		cmd := exec.CommandContext(cctx, "cmd.exe", "/c", "exit", "0")
+		cmd.SysProcAttr = &syscall.SysProcAttr{
+			HideWindow:    true,
+			CreationFlags: 0x08000000,
+		}
+		_ = cmd.Run()
+		cancel()
+		spawned++
+	}
+
+	select {
+	case <-ctx.Done():
+	case <-time.After(350 * time.Millisecond):
+	}
+
+	aAllocs, aFrees, ok := readProcPoolTagCounts()
+	if !ok {
+		return KernelReleaseProbeResult{}, fmt.Errorf("unable to read post-probe kernel Proc pool tag")
+	}
+
+	deltaA := int64(aAllocs) - int64(bAllocs)
+	if deltaA < 0 {
+		deltaA = 0
+	}
+	deltaF := int64(aFrees) - int64(bFrees)
+	if deltaF < 0 {
+		deltaF = 0
+	}
+	rate := 0.0
+	if deltaA > 0 {
+		rate = float64(deltaF) / float64(deltaA) * 100.0
+		if rate > 100 {
+			rate = 100
+		}
+	}
+	healthy := deltaA > 0 && rate >= 70.0
+	verdict := fmt.Sprintf("实测内核回收率 %.1f%%（新增 %d 个进程对象，仅释放 %d 个）：确认存在 Ring-0 EPROCESS 引用泄漏，需停用/更换上方高危钩子驱动后复测",
+		rate, deltaA, deltaF)
+	if healthy {
+		verdict = fmt.Sprintf("实测内核回收率 %.1f%%（新增 %d 个进程对象，内核已释放 %d 个）：Ring-0 进程对象回收健康，无僵尸泄漏",
+			rate, deltaA, deltaF)
+	}
+
+	return KernelReleaseProbeResult{
+		SpawnedCount:   spawned,
+		BeforeAllocs:   bAllocs,
+		BeforeFrees:    bFrees,
+		AfterAllocs:    aAllocs,
+		AfterFrees:     aFrees,
+		DeltaAllocs:    deltaA,
+		DeltaFrees:     deltaF,
+		ReleaseRatePct: rate,
+		Healthy:        healthy,
+		DurationMS:     time.Since(started).Milliseconds(),
+		Verdict:        verdict,
+	}, nil
 }

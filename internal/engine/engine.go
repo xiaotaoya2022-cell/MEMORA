@@ -390,7 +390,8 @@ func (e *Engine) Step(opts Options) (Assessment, error) {
 	a.AdaptiveCooldownProcs = e.AdaptiveCooldownNames()
 	e.maybeTriggerBurstCapture(a.SpawnRatePerMin, a.FullscreenQuiet)
 	a.BurstSpawners = e.BurstSpawners()
-	e.stepAFKSpawnFreeze(s, &a, family, canAct)
+	guardActive := opts.Act && e.cfg.Mode == "guard"
+	e.stepAFKSpawnFreeze(s, &a, family, guardActive)
 	e.stepAutonomousServiceHealer(s, canAct, a.FullscreenQuiet)
 
 	if e.lg != nil && opts.Act {
@@ -469,7 +470,7 @@ func (e *Engine) maybeTriggerBurstCapture(spawnRatePerMin float64, fullscreenQui
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		res := proc.CaptureBurstSpawners(ctx, 2500*time.Millisecond, 15*time.Millisecond, leakKB)
+		res := proc.CaptureBurstSpawners(ctx, 2500*time.Millisecond, 10*time.Millisecond, leakKB)
 		e.burstMu.Lock()
 		e.lastBurstSpawners = res
 		e.lastBurstAt = time.Now()
@@ -815,17 +816,48 @@ func (e *Engine) execute(opts Options, plan Plan, before Assessment) (Assessment
 }
 
 func isEssentialInteractive(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if strings.HasPrefix(low, "quicklook.") ||
+		strings.HasPrefix(low, "powertoys.") ||
+		strings.HasPrefix(low, "microsoft.cmdpal.") {
+		return true
+	}
+	switch low {
 	case "wetype_server.exe", "wetype_service.exe", "wetype.exe",
 		"ctfmon.exe", "textinputhost.exe", "chstime.exe",
 		"sogoucloud.exe", "sogouimebroker.exe", "sgtool.exe",
 		"qqpinyin.exe", "baiduime.exe", "weaselserver.exe",
 		"shellexperiencehost.exe", "startmenuexperiencehost.exe",
-		"searchhost.exe", "lockapp.exe":
+		"searchhost.exe", "lockapp.exe",
+		"quicklook.exe", "powertoys.exe",
+		"ecopaste.exe", "ditto.exe", "copyq.exe",
+		"snipaste.exe", "pixpin.exe", "snippingtool.exe", "sharex.exe", "flameshot.exe",
+		"everything.exe", "listary.exe", "utools.exe", "flow.launcher.exe", "wox.exe",
+		"autohotkey.exe", "autohotkey64.exe", "autohotkey32.exe", "autohotkeyu64.exe",
+		"translucenttb.exe", "explorerpatcher.exe", "startallback.exe":
 		return true
 	default:
 		return false
 	}
+}
+
+func matchesProcessRule(procName, rule string) bool {
+	p := strings.ToLower(strings.TrimSpace(procName))
+	r := strings.ToLower(strings.TrimSpace(rule))
+	if p == "" || r == "" {
+		return false
+	}
+	if p == r {
+		return true
+	}
+	if strings.HasSuffix(r, "*") {
+		prefix := strings.TrimSuffix(r, "*")
+		return prefix != "" && strings.HasPrefix(p, prefix)
+	}
+	if !strings.Contains(r, ".") {
+		return p == r+".exe"
+	}
+	return false
 }
 
 func (e *Engine) isProtected(name string) bool {
@@ -838,7 +870,7 @@ func (e *Engine) isProtected(name string) bool {
 		}
 	}
 	for _, w := range e.cfg.Whitelist {
-		if strings.EqualFold(strings.TrimSpace(w), name) {
+		if matchesProcessRule(name, w) {
 			return true
 		}
 	}

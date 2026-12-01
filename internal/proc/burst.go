@@ -33,8 +33,10 @@ func CaptureBurstSpawners(ctx context.Context, duration, step time.Duration, lea
 	if duration > 10*time.Second {
 		duration = 10 * time.Second
 	}
-	if step < 15*time.Millisecond {
-		step = 30 * time.Millisecond
+	if step <= 0 {
+		step = 20 * time.Millisecond
+	} else if step < 10*time.Millisecond {
+		step = 10 * time.Millisecond
 	}
 
 	seen := make(map[uint32]string, 512)

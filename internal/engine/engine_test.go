@@ -702,6 +702,22 @@ func TestLeakForecastAndReboundExponentialBackoff(t *testing.T) {
 		t.Fatalf("unexpected isAFKBackgroundPollSpawner classification")
 	}
 
+	// Verify instant-popup / hotkey utilities are permanently protected and smart whitelist matching works.
+	for _, tool := range []string{"QuickLook.exe", "PowerToys.MarkdownPreviewHandler.exe", "EcoPaste.exe", "Snipaste.exe", "Everything.exe"} {
+		if !isEssentialInteractive(tool) {
+			t.Fatalf("expected %s to be protected by isEssentialInteractive", tool)
+		}
+	}
+	if !matchesProcessRule("QuickLook.exe", "quicklook") || !matchesProcessRule("PowerToys.Peek.UI.exe", "powertoys*") || matchesProcessRule("notepad.exe", "quicklook") {
+		t.Fatalf("unexpected matchesProcessRule result")
+	}
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	wlEng := New(config.Default(), nil)
+	wlRes := wlEng.AddWhitelistDetailed("quicklook")
+	if !wlRes.Added || wlRes.CanonicalName != "quicklook.exe" {
+		t.Fatalf("expected quicklook to canonicalize to quicklook.exe, got %+v", wlRes)
+	}
+
 	// Verify computeSmartTier does not trigger false Tier 3 NUMA alarms at high free RAM.
 	if tier, _ := computeSmartTier(55.0, true); tier != 1 {
 		t.Fatalf("expected Tier 1 at 55%% avail even with tightNUMA=true, got %d", tier)
