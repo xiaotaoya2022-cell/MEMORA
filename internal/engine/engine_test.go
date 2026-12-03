@@ -695,7 +695,7 @@ func TestLeakForecastAndReboundExponentialBackoff(t *testing.T) {
 	}
 
 	// Verify AFK safety classifications and Session 0 bloated service trimming.
-	if !isAFKNeverSuspend("explorer.exe") || !isAFKNeverSuspend("antigravity.exe") || !isAFKNeverSuspend("git.exe") || !isAFKNeverSuspend("go.exe") || isAFKNeverSuspend("language_server.exe") {
+	if !isAFKNeverSuspend("explorer.exe") || !isAFKNeverSuspend("antigravity.exe") || !isAFKNeverSuspend("git.exe") || !isAFKNeverSuspend("go.exe") || !isAFKNeverSuspend("msedgewebview2.exe") || !isAFKNeverSuspend("wechatappex.exe") || isAFKNeverSuspend("language_server.exe") {
 		t.Fatalf("unexpected isAFKNeverSuspend classification")
 	}
 	if !isAFKBackgroundPollSpawner("language_server.exe") || isAFKBackgroundPollSpawner("git.exe") || isAFKBackgroundPollSpawner("explorer.exe") {

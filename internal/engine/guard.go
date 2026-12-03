@@ -278,6 +278,7 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 	for _, o := range orphans {
 		orphanSet[o.PID] = true
 	}
+	visibleWin := proc.VisibleWindowPIDs()
 
 	for pid, st := range e.softState {
 		p, ok := alive[pid]
@@ -299,9 +300,10 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 			}
 		}
 		// Apply Win32 soft working-set quota ceiling (Flags=0, non-hard) on rebound-prone or
-		// storm-throttled idle background hogs (or heavy >=256 MB hogs under Tier 2+ pressure).
+		// storm-throttled idle background hogs (or heavy >=256 MB hogs under Tier 2+ pressure);
+		// skip SoftWSCap on visible taskbar windows in Tier 1 so restore from taskbar is instant.
 		if wantMem && !st.SoftWSCapped && (e.isReboundProne(p.Name) || st.StormThrottled) &&
-			(tier >= 2 || st.StormThrottled || p.WorkingSet >= 256<<20) && p.WorkingSet >= 64<<20 {
+			(tier >= 2 || (!visibleWin[pid] && p.WorkingSet >= 256<<20)) && p.WorkingSet >= 64<<20 {
 			capBytes := p.WorkingSet / 2
 			if capBytes < 48<<20 {
 				capBytes = 48 << 20
@@ -313,14 +315,14 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 				st.SoftWSCapped = true
 			}
 		}
-		if wantEco && !st.EcoQoS && (tier >= 2 || orphanSet[pid] || st.StormThrottled || (p.WorkingSet >= 150<<20 && !st.ManagedAt.IsZero() && s.At.Sub(st.ManagedAt) >= 8*time.Minute)) {
+		if wantEco && !st.EcoQoS && !visibleWin[pid] && (tier >= 2 || orphanSet[pid] || st.StormThrottled || (p.WorkingSet >= 150<<20 && !st.ManagedAt.IsZero() && s.At.Sub(st.ManagedAt) >= 8*time.Minute)) {
 			if err := proc.SetEcoQoS(pid, true); err == nil {
 				st.EcoQoS = true
 			}
 		}
-		// Only apply BelowNormalPriority to confirmed detached orphans or storm-throttled spawners;
-		// never starve normal user-interactive background processes on CPU scheduling.
-		if wantEco && !st.BelowNormal && (orphanSet[pid] || st.StormThrottled) {
+		// Only apply BelowNormalPriority to confirmed headless detached orphans or headless
+		// storm-throttled spawners; never throttle CPU of processes with visible taskbar windows.
+		if wantEco && !st.BelowNormal && !visibleWin[pid] && (orphanSet[pid] || st.StormThrottled) {
 			if err := proc.SetBelowNormalPriority(pid, true); err == nil {
 				st.BelowNormal = true
 			}
@@ -407,7 +409,7 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 				deniedCount++
 			}
 		}
-		if wantEco && (tier >= 2 || orphanSet[p.PID] || p.WorkingSet >= 150<<20) {
+		if wantEco && !visibleWin[p.PID] && (tier >= 2 || orphanSet[p.PID] || p.WorkingSet >= 150<<20) {
 			if err := proc.SetEcoQoS(p.PID, true); err == nil {
 				st.EcoQoS = true
 			} else {

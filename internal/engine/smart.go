@@ -616,7 +616,7 @@ func (e *Engine) applyStormThrottle(p proc.Info, family map[uint32]bool, reason 
 			changed = true
 		}
 	}
-	if !st.BelowNormal {
+	if !st.BelowNormal && !proc.VisibleWindowPIDs()[p.PID] {
 		if err := proc.SetBelowNormalPriority(p.PID, true); err == nil {
 			st.BelowNormal = true
 			changed = true
@@ -1562,6 +1562,9 @@ func isAFKNeverSuspend(name string) bool {
 		"hipsdaemon.exe", "hipstray.exe", "usysdiag.exe", "wsctrlsvc.exe", "msmpeng.exe",
 		"antigravity.exe", "omnicode.exe", "zcode.exe", "code.exe", "cursor.exe", "windsurf.exe",
 		"msedge.exe", "chrome.exe", "firefox.exe", "brave.exe", "wechat.exe", "weixin.exe",
+		"msedgewebview2.exe", "webview2.exe", "wechatappex.exe", "douyin.exe", "douyin_tray.exe",
+		"baidunetdisk.exe", "baidunetdiskrender.exe", "qq.exe", "qqex.exe", "videobox.exe",
+		"shellexperiencehost.exe", "searchhost.exe", "startmenuexperiencehost.exe", "textinputhost.exe",
 		"git.exe", "go.exe", "rg.exe", "node.exe", "python.exe", "pythonw.exe":
 		return true
 	default:
@@ -1667,19 +1670,30 @@ func (e *Engine) stepAFKSpawnFreeze(s Sample, a *Assessment, family map[uint32]b
 	}
 
 	selfPID := uint32(os.Getpid())
-	candidatePIDs := make(map[uint32]string)
-
-	for _, sp := range a.TopSpawners {
-		if sp.ChildCount >= 3 {
-			if p, ok := alive[sp.PID]; ok {
-				candidatePIDs[p.PID] = p.Name
-			}
+	visibleWin := proc.VisibleWindowPIDs()
+	visibleNames := make(map[string]bool)
+	for _, p := range s.Procs {
+		if visibleWin[p.PID] && p.Name != "" {
+			visibleNames[strings.ToLower(strings.TrimSpace(p.Name))] = true
 		}
 	}
-	for _, bs := range a.BurstSpawners {
-		if bs.EstRatePerHour >= 120 {
-			if p, ok := alive[bs.ParentPID]; ok {
-				candidatePIDs[p.PID] = p.Name
+	candidatePIDs := make(map[uint32]string)
+
+	// While user is actively at the computer (!isDeepAFK), only gate confirmed headless
+	// background pollers/storm hosts; never freeze general GUI/taskbar apps.
+	if isDeepAFK {
+		for _, sp := range a.TopSpawners {
+			if sp.ChildCount >= 3 {
+				if p, ok := alive[sp.PID]; ok {
+					candidatePIDs[p.PID] = p.Name
+				}
+			}
+		}
+		for _, bs := range a.BurstSpawners {
+			if bs.EstRatePerHour >= 120 {
+				if p, ok := alive[bs.ParentPID]; ok {
+					candidatePIDs[p.PID] = p.Name
+				}
 			}
 		}
 	}
@@ -1707,6 +1721,11 @@ func (e *Engine) stepAFKSpawnFreeze(s Sample, a *Assessment, family map[uint32]b
 		}
 		p, ok := alive[pid]
 		if !ok {
+			continue
+		}
+		// Never suspend any process that owns a visible/taskbar window or shares an image
+		// name/parent with a visible window, so taskbar clicks never deadlock.
+		if visibleWin[pid] || visibleWin[p.ParentPID] || visibleNames[strings.ToLower(strings.TrimSpace(p.Name))] {
 			continue
 		}
 		// Never interrupt an active high-CPU worker unless user has been AFK >= 3 minutes.
