@@ -311,4 +311,10 @@ func TestFiniteFloatAndWriteJSONSafety(t *testing.T) {
 	if err := json.Unmarshal(recBad.Body.Bytes(), &errPayload); err != nil || errPayload["error"] == "" {
 		t.Fatalf("expected valid JSON error fallback, got %q (err=%v)", recBad.Body.String(), err)
 	}
+
+	// Verify embedded modular UI assets are non-empty.
+	if len(dashboardHTML) < 1000 || len(embeddedUIStylesCSS) < 1000 || len(embeddedUII18NJS) < 1000 || len(embeddedUIAppJS) < 1000 {
+		t.Fatalf("expected non-empty embedded UI assets (html=%d css=%d i18n=%d app=%d)",
+			len(dashboardHTML), len(embeddedUIStylesCSS), len(embeddedUII18NJS), len(embeddedUIAppJS))
+	}
 }

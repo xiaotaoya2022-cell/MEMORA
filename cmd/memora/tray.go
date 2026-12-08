@@ -226,6 +226,8 @@ func cmdTray(args []string) {
 	lg, _ := ledger.Open(config.Dir())
 
 	eng := engine.New(cfg, jr)
+	eng.StartETW()
+	defer eng.Close()
 	if lg != nil {
 		eng.SetLedger(lg)
 		_ = lg.StartSession()

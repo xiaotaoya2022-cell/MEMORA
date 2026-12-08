@@ -1,0 +1,562 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>MEMORA · 智能性能调度与内存真相中心</title>
+  <link rel="icon" href="/favicon.ico" type="image/x-icon" />
+  <link rel="apple-touch-icon" href="/logo.png" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/ui/styles.css" />
+</head>
+<body>
+  <!-- 8 Invisible Frameless Resize Strips -->
+  <div class="win-resizer r-n" data-resize="resize_n"></div>
+  <div class="win-resizer r-s" data-resize="resize_s"></div>
+  <div class="win-resizer r-w" data-resize="resize_w"></div>
+  <div class="win-resizer r-e" data-resize="resize_e"></div>
+  <div class="win-resizer r-nw" data-resize="resize_nw"></div>
+  <div class="win-resizer r-ne" data-resize="resize_ne"></div>
+  <div class="win-resizer r-sw" data-resize="resize_sw"></div>
+  <div class="win-resizer r-se" data-resize="resize_se"></div>
+
+  <div class="app-frame" id="app-frame">
+    <!-- Pure Custom Frameless Title Bar -->
+    <header class="topbar" id="titlebar">
+      <div class="topbar-left">
+        <img class="topbar-logo" src="/logo.png" alt="MEMORA" />
+        <span class="topbar-title" id="topbar-title">MEMORA · 智能性能调度与内存真相中心</span>
+        <span class="topbar-badge" id="ver-pill">v0.3.0</span>
+        <span class="topbar-badge admin-ok" id="admin-pill">权限检测中</span>
+      </div>
+      <div class="topbar-right">
+        <span class="topbar-badge" id="baseline-pill">空载基线守护中</span>
+        <button class="topbar-btn" id="btn-lang" onclick="toggleLanguage()" title="切换语言 / Switch Language" aria-label="Language Toggle">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <span id="lang-label">EN</span>
+        </button>
+        <button class="topbar-btn" onclick="doExportReport()">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span id="topbar-export-text">导出 24h 诊断报告</span>
+        </button>
+        <div class="win-controls">
+          <div class="win-lite-wrap">
+            <button class="win-ctrl-btn" id="btn-win-min" onclick="winCtl('minimize')" aria-label="最小化">
+              <svg viewBox="0 0 14 14">
+                <line x1="2.8" y1="7" x2="11.2" y2="7" stroke-width="1.65"/>
+              </svg>
+            </button>
+            <div class="win-lite-tip" role="tooltip">
+              <div class="win-lite-tip-title"><span class="win-lite-tip-dot dot-sky"></span><span>收起至任务栏</span></div>
+              <div class="win-lite-tip-sub">最小化窗口至底部任务栏，保持主界面常驻就绪</div>
+            </div>
+          </div>
+
+          <div class="win-lite-wrap">
+            <button class="win-ctrl-btn" id="btn-win-max" onclick="winCtl('maximize')" aria-label="最大化或还原">
+              <span id="btn-win-max-ico" style="display:inline-flex">
+                <svg viewBox="0 0 14 14">
+                  <rect x="2.7" y="2.7" width="8.6" height="8.6" rx="1.6" stroke-width="1.55"/>
+                </svg>
+              </span>
+            </button>
+            <div class="win-lite-tip" role="tooltip">
+              <div class="win-lite-tip-title"><span class="win-lite-tip-dot dot-indigo"></span><span id="tip-max-title">全屏展开视图</span></div>
+              <div class="win-lite-tip-sub" id="tip-max-sub">最大化展开工作区，获得更充裕的进程与账本视野</div>
+            </div>
+          </div>
+
+          <div class="win-lite-wrap">
+            <button class="win-ctrl-btn win-ctrl-lite" id="btn-win-close" onclick="winCtl('close')" aria-label="轻量模式">
+              <svg viewBox="0 0 14 14">
+                <path d="M8.8 2.2H4.2a2 2 0 0 0-2 2v5.6a2 2 0 0 0 2 2h4.6" stroke-opacity="0.48"/>
+                <line x1="11.8" y1="2.2" x2="11.8" y2="11.8" stroke-width="2.1"/>
+                <path d="M4.8 7h4.3M7.2 4.9L9.4 7 7.2 9.1"/>
+              </svg>
+            </button>
+            <div class="win-lite-tip" role="tooltip">
+              <div class="win-lite-tip-title"><span class="win-lite-tip-dot"></span><span>轻量模式</span></div>
+              <div class="win-lite-tip-sub">收起主窗至托盘与贴边光尺，闲置自动释放界面内存</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="shell">
+      <!-- Left Hero Column -->
+      <aside class="card spot-surface hero-card">
+        <div class="brand-row">
+          <div class="brand"><span class="brand-dot"></span><span id="hero-title-text">性能调度面板</span></div>
+          <span class="ver-pill" id="mode-pill">智能调度</span>
+        </div>
+
+        <div class="gauge-wrap">
+          <svg class="gauge-svg" viewBox="0 0 160 160">
+            <circle class="gauge-bg" cx="80" cy="80" r="66"></circle>
+            <circle class="gauge-fg" id="gauge-fg" cx="80" cy="80" r="66"
+                    stroke-dasharray="414.69" stroke-dashoffset="414.69"></circle>
+          </svg>
+          <div class="gauge-center">
+            <div class="gauge-pct val-tween" id="gauge-pct">--%</div>
+            <div class="gauge-sub" id="gauge-sub-text">物理内存占用率</div>
+          </div>
+        </div>
+
+        <div class="metric-pair">
+          <div>
+            <div class="val val-tween" id="hero-used">--</div>
+            <div class="lbl" id="hero-total">已用 / 总量 --</div>
+          </div>
+          <div>
+            <div class="val val-tween" id="hero-avail">--</div>
+            <div class="lbl" id="hero-avail-lbl">可用物理内存</div>
+          </div>
+        </div>
+
+        <div class="pill-row">
+          <span class="pill pill-blue" id="tier-pill">计算档位中...</span>
+          <span class="pill pill-slate" id="game-pill">前沿检测中</span>
+          <span class="pill pill-slate" id="family-pill">前景保护 --</span>
+          <span class="pill pill-slate" id="self-pill">MEMORA 自身 --</span>
+          <span class="pill pill-violet" id="pulse-pill" style="display:none"></span>
+        </div>
+
+        <button class="btn-primary" id="btn-optimize" onclick="doOptimize()" title="安全收紧闲置后台/服务工作集、文件缓存与低优待机页（前台窗口零干扰）">
+          <svg class="ico" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span id="btn-opt-text">立即深度释压</span>
+        </button>
+        <div class="btn-primary-hint" id="btn-primary-hint-text" style="display:none">安全收紧闲置后台/服务工作集、文件缓存与低优待机页</div>
+        <button class="btn-ghost" id="btn-optimize-extreme" onclick="doOptimizeExtreme()" title="手动全域清空所有空闲工作集、系统文件缓存与待机列表（极客模式，仅手动触发）">
+          <span id="btn-opt-ext-ico" style="display:inline-flex"><svg class="ico ico-sm" style="color:#2563eb" viewBox="0 0 24 24"><polygon points="11 2 3 13 10 13 9 22 17 11 10 11 11 2"/><path d="M18 5l-3 5h4l-3 5"/></svg></span>
+          <span id="btn-opt-ext-text">强力全域释压（含服务与缓存）</span>
+        </button>
+
+        <div class="mode-switch" id="mode-switch">
+          <div class="mode-slider-thumb" id="mode-slider-thumb"></div>
+          <button class="mode-btn active" id="mode-guard" onclick="setMode(true)">智能调度</button>
+          <button class="mode-btn mode-off" id="mode-observe" onclick="setMode(false)">关闭</button>
+        </div>
+
+        <div class="sync-footer" id="sync-note">正在连接本地真实状态源...</div>
+      </aside>
+
+      <!-- Right Content Column -->
+      <main class="right-col">
+        <!-- Top Compact Overview Card -->
+        <section class="card spot-surface overview-card">
+          <div class="card-hdr">
+            <div>
+              <div class="card-title"><span id="overview-title-text">性能概览与物理内存真实拆解</span> <span class="card-sub" id="overview-sub-text" style="font-weight:400">(仅悬停用量彩条查看精细拆解)</span></div>
+              <div class="card-sub" id="commit-summary">提交与页面链表加载中...</div>
+            </div>
+            <div class="pill-row" style="width:auto;margin:0">
+              <span class="pill pill-slate" id="proc-count-pill">活跃进程 --</span>
+            </div>
+          </div>
+
+          <div class="breakdown-wrap" id="bd-wrap">
+            <div class="breakdown-bar" id="bd-bar">
+              <div class="seg seg-apps" id="seg-apps" data-seg="apps" style="width:0%"></div>
+              <div class="seg seg-vid" id="seg-vid" data-seg="vid" style="width:0%"></div>
+              <div class="seg seg-zombie" id="seg-zombie" data-seg="zombie" style="width:0%"></div>
+              <div class="seg seg-kernel" id="seg-kernel" data-seg="kernel" style="width:0%"></div>
+              <div class="seg seg-avail seg-first seg-last" id="seg-avail" data-seg="avail" style="width:100%"></div>
+            </div>
+            <div class="bd-tooltip" id="bd-tooltip"></div>
+          </div>
+
+          <div class="legend-grid">
+            <div class="legend-item spot-surface spot-sm" data-seg="apps">
+              <div class="legend-top"><span class="dot" style="background:#3b82f6"></span><span id="bd-apps-label">应用独占工作集</span></div>
+              <div class="legend-val val-tween" id="bd-apps-val">--</div>
+              <div class="legend-pct" id="bd-apps-pct">--</div>
+            </div>
+            <div class="legend-item spot-surface spot-sm" data-seg="vid">
+              <div class="legend-top"><span class="dot" style="background:#8b5cf6"></span><span id="bd-vid-label">后台静默驻留</span></div>
+              <div class="legend-val val-tween" id="bd-vid-val">--</div>
+              <div class="legend-pct" id="bd-vid-pct">--</div>
+            </div>
+            <div class="legend-item spot-surface spot-sm" data-seg="zombie">
+              <div class="legend-top"><span class="dot" style="background:#ef4444"></span><span id="bd-zombie-label">僵尸 / 内核泄漏</span></div>
+              <div class="legend-val val-tween" id="bd-zombie-val">--</div>
+              <div class="legend-pct" id="bd-zombie-pct">--</div>
+            </div>
+            <div class="legend-item spot-surface spot-sm" data-seg="kernel">
+              <div class="legend-top"><span class="dot" style="background:#f59e0b"></span><span id="bd-kernel-label">常规内核 · 共享与缓存</span></div>
+              <div class="legend-val val-tween" id="bd-kernel-val">--</div>
+              <div class="legend-pct" id="bd-kernel-pct">--</div>
+            </div>
+            <div class="legend-item spot-surface spot-sm" data-seg="avail">
+              <div class="legend-top"><span class="dot" style="background:#10b981"></span><span id="bd-avail-label">可用内存(含待机)</span></div>
+              <div class="legend-val val-tween" id="bd-avail-val">--</div>
+              <div class="legend-pct" id="bd-avail-pct">--</div>
+            </div>
+          </div>
+
+          <div class="spark-grid">
+            <div class="spark-box spot-surface spot-sm">
+              <div class="spark-hdr"><span id="sp-use-lbl">物理内存使用率</span><strong class="val-tween" id="sp-use-val">--</strong></div>
+              <svg class="spark-svg" id="sp-use" viewBox="0 0 180 30" preserveAspectRatio="none"></svg>
+            </div>
+            <div class="spark-box spot-surface spot-sm">
+              <div class="spark-hdr"><span id="sp-apps-lbl">应用独占工作集</span><strong class="val-tween" id="sp-apps-val">--</strong></div>
+              <svg class="spark-svg" id="sp-apps" viewBox="0 0 180 30" preserveAspectRatio="none"></svg>
+            </div>
+            <div class="spark-box spot-surface spot-sm">
+              <div class="spark-hdr"><span id="sp-spawn-lbl">子进程派生速率</span><strong class="val-tween" id="sp-spawn-val">--</strong></div>
+              <svg class="spark-svg" id="sp-spawn" viewBox="0 0 180 30" preserveAspectRatio="none"></svg>
+            </div>
+            <div class="spark-box spot-surface spot-sm">
+              <div class="spark-hdr"><span id="sp-avail-lbl">可立即可用内存</span><strong class="val-tween" id="sp-avail-val">--</strong></div>
+              <svg class="spark-svg" id="sp-avail" viewBox="0 0 180 30" preserveAspectRatio="none"></svg>
+            </div>
+          </div>
+        </section>
+
+        <!-- Bottom Bounded Tab Workspace -->
+        <section class="card spot-surface workspace-card">
+          <div class="tabs" id="main-tabs">
+            <div class="tab-slider-thumb" id="tab-slider-thumb"></div>
+            <button class="tab-btn active" data-tab="smart" onclick="switchTab('smart')">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+              <span id="tab-title-smart">智能感知与动态调度</span>
+            </button>
+            <button class="tab-btn" data-tab="truth" onclick="switchTab('truth')">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <span id="tab-title-truth">真相归因与派生治理</span>
+              <span class="tab-count" id="tab-badge-truth">健康</span>
+            </button>
+            <button class="tab-btn" data-tab="managed" onclick="switchTab('managed')">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
+              <span id="tab-title-managed">进程视图与日志</span>
+              <span class="tab-count" id="tab-badge-managed">0</span>
+            </button>
+            <button class="tab-btn" data-tab="ledger" onclick="switchTab('ledger')">
+              <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+              <span id="tab-title-ledger">长期静默账本</span>
+            </button>
+          </div>
+
+          <!-- Tab 1: Smart Switches -->
+          <div class="tab-pane active" id="tab-smart">
+            <div class="card-hdr" style="margin-bottom:2px">
+              <div class="card-sub" id="smart-hdr-sub" style="flex:1;min-width:200px">开关改动立即落盘生效；关闭「智能调度」或任意子开关时自动归还被约束进程的 OS 默认优先级</div>
+              <label style="font-size:12px;font-weight:600;color:var(--muted);display:flex;align-items:center;gap:6px;cursor:pointer;flex-shrink:0;white-space:nowrap;">
+                <input type="checkbox" id="chk-softprio" onchange="toggleOpt('soft_memory_priority', this.checked)" />
+                <span id="chk-softprio-lbl">低内存优先级 (Low / VeryLow)</span>
+              </label>
+            </div>
+
+            <div class="cursor-list" id="smart-switch-list">
+              <div class="list-hover-cursor"></div>
+              <div class="list-rows">
+                <div class="switch-row">
+                  <div>
+                    <div class="switch-title"><span class="live-dot" id="dot-smart"></span><span id="sw-smart-lbl">智能内存分级调度</span></div>
+                    <div class="switch-desc" id="desc-smart">根据可用物理内存比例动态切换 1~3 级调度策略...</div>
+                  </div>
+                  <label class="toggle"><input type="checkbox" id="sw-smart" onchange="toggleOpt('smart_memory_schedule', this.checked)" /><span class="slider"></span></label>
+                </div>
+
+                <div class="switch-row">
+                  <div>
+                    <div class="switch-title"><span class="live-dot" id="dot-eco"></span><span id="sw-eco-lbl">后台进程 CPU / EcoQoS 能效调度</span></div>
+                    <div class="switch-desc" id="desc-eco">为长期闲置后台进程开启 EcoQoS 能效核心与温和内存降档...</div>
+                  </div>
+                  <label class="toggle"><input type="checkbox" id="sw-eco" onchange="toggleOpt('eco_qos_background', this.checked)" /><span class="slider"></span></label>
+                </div>
+
+                <div class="switch-row">
+                  <div>
+                    <div class="switch-title">
+                      <span class="live-dot" id="dot-storm"></span>
+                      <span id="sw-storm-lbl">子进程派生风暴压制</span>
+                      <span class="pill pill-blue" id="pill-autolearn" style="padding:1px 7px;font-size:11px">自动压制名单中</span>
+                    </div>
+                    <div class="switch-desc" id="desc-storm">监控并压制高频创建短命子进程的后台宿主...</div>
+                  </div>
+                  <label class="toggle"><input type="checkbox" id="sw-storm" onchange="toggleOpt('suppress_spawn_storm', this.checked)" /><span class="slider"></span></label>
+                </div>
+
+                <div class="switch-row">
+                  <div>
+                    <div class="switch-title"><span class="live-dot" id="dot-standby"></span><span id="sw-standby-lbl">待机缓存与修改页智能清洗</span></div>
+                    <div class="switch-desc" id="desc-standby">高压档按冷静期自动冲刷无用待机缓存...</div>
+                  </div>
+                  <label class="toggle"><input type="checkbox" id="sw-standby" onchange="toggleOpt('purge_standby', this.checked)" /><span class="slider"></span></label>
+                </div>
+
+                <div class="switch-row">
+                  <div>
+                    <div class="switch-title"><span class="live-dot" id="dot-full"></span><span id="sw-full-lbl">全屏游戏 / 创作自动静音护航</span></div>
+                    <div class="switch-desc" id="desc-full">检测到全屏游戏或渲染独占前景时自动暂停所有后台干扰...</div>
+                  </div>
+                  <label class="toggle"><input type="checkbox" id="sw-full" onchange="toggleOpt('quiet_on_fullscreen', this.checked)" /><span class="slider"></span></label>
+                </div>
+
+                <div class="switch-row">
+                  <div>
+                    <div class="switch-title">
+                      <span class="live-dot" id="dot-edge"></span>
+                      <span id="sw-edge-lbl">贴边真相光尺 (Edge Horizon)</span>
+                      <span class="pill pill-blue" id="pill-edge-side" style="padding:1px 7px;font-size:11px">左侧贴边</span>
+                    </div>
+                    <div class="switch-desc" id="desc-edge">平时仅保留 9px 瓷白极简贴边水位尺；鼠标悬停平滑展开 CPU/GPU 温度与深度释压圆环，全屏自动隐身（支持全屏自由拖拽与松手自动贴边）。</div>
+                  </div>
+                  <label class="toggle"><input type="checkbox" id="sw-edge" onchange="toggleOpt('edge_horizon', this.checked)" /><span class="slider"></span></label>
+                </div>
+              </div>
+            </div>
+
+            <div class="baseline-tip" id="baseline-explain">
+              <svg class="ico ico-sm" style="margin-top:2px;color:#2563eb" viewBox="0 0 24 24"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14"/></svg>
+              <div id="baseline-explain-content"><b>空载基线守恒原理</b>：MEMORA 绝不触碰前台窗口链（浏览器/编辑器/语言服务/全屏应用），仅约束长期闲置的后台膨大工作集与恶意派生宿主，使日常使用贴近“空载基线 + 正常前台应用”的真实物理占用。</div>
+            </div>
+          </div>
+
+          <!-- Tab 2: Truth Diagnosis & Storm Governance -->
+          <div class="tab-pane" id="tab-truth">
+            <div class="split-two">
+              <div class="pane-scroll" id="diag-cards">
+                <div class="alert-box spot-surface spot-sm">
+                  <div class="alert-title">
+                    <span class="alert-title-l">
+                      <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                      正在深度采集内核态与驱动池特征...
+                    </span>
+                  </div>
+                  <div class="alert-body">首次采样将分析 NonPaged/Paged Pool 标签与 Virtualization Vid 状态。</div>
+                </div>
+              </div>
+
+              <div class="pane-scroll">
+                <div class="chip-box spot-surface spot-sm">
+                  <div class="chip-hdr">
+                    <div>
+                      <div style="font-weight:700;font-size:13px;display:flex;align-items:center;gap:6px">
+                        <svg class="ico ico-sm" style="color:#2563eb" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                        <span id="truth-storm-title-text">自动压制名单与高频派生拦截</span>
+                      </div>
+                      <div class="card-sub" id="truth-storm-sub-text">开启自动学习后，捕获到反复派生或泄漏宿主会自动记住并在重启后持续压制</div>
+                    </div>
+                    <div style="display:flex;gap:5px;flex-wrap:wrap">
+                      <button class="btn-sm btn-auto-on" id="btn-autolearn" onclick="toggleAutoLearn()">
+                        <svg class="ico ico-xs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                        <span id="btn-autolearn-txt">自动拉入压制名单：已开启</span>
+                      </button>
+                      <button class="btn-sm btn-danger" onclick="doSuppressStorms()">
+                        <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                        <span id="btn-suppress-storm-text">立即压制高频派生源</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="chips" id="storm-chips"></div>
+                  <div class="mini-add-row">
+                    <input class="mini-input" id="inp-storm-name" placeholder="输入后台进程名加入压制名单，例如 xxx.exe" />
+                    <button class="btn-sm" id="btn-add-storm-btn" onclick="addStormNameFromInput()">+ 加入名单</button>
+                  </div>
+                </div>
+
+                <div class="sub-card spot-surface spot-sm" style="flex:1;min-height:170px;">
+                  <div class="sub-card-hdr" style="padding:7px 10px;">
+                    <div>
+                      <span id="spawner-card-title-text" style="font-weight:700;font-size:13px">高频子进程派生源（近 5 分钟）</span>
+                      <span class="card-sub" id="spawner-card-sub-text" style="margin-left:6px">点击「+ 名单」可永久加入自动压制</span>
+                    </div>
+                    <button class="btn-sm" id="btn-burst-spawners" onclick="doBurstSpawners()">
+                      <svg class="ico ico-xs" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                      <span id="btn-burst-spawners-txt">脉冲抓捕短命源</span>
+                    </button>
+                  </div>
+                  <div id="burst-spawners-bar" style="display:none;padding:6px 10px;border-bottom:1px solid #eef2f7;background:#fafcff;font-size:11.5px;line-height:1.5"></div>
+                  <div class="cursor-list" id="spawner-table-wrap" style="flex:1;min-height:0;overflow-y:auto;padding:0 6px;">
+                    <div class="list-hover-cursor"></div>
+                    <table>
+                      <thead>
+                        <tr id="th-row-spawners"><th>PID</th><th>宿主进程</th><th class="num">派生次数</th><th>状态</th><th class="num">操作</th></tr>
+                      </thead>
+                      <tbody id="tbl-spawners">
+                        <tr><td colspan="5" style="color:var(--muted)">暂未观察到高频派生子进程宿主</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3: Custom-Drawn Process List + Journal -->
+          <div class="tab-pane" id="tab-managed">
+            <div class="proc-split">
+              <div class="sub-card spot-surface">
+                <div class="sub-card-hdr">
+                  <div>
+                    <span id="managed-title-text" style="font-weight:700;font-size:13px">受管后台进程视图</span>
+                    <span class="card-sub" id="managed-summary"> · 0 个受管</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px">
+                    <button class="btn-sm" id="btn-restore-all-btn" onclick="restoreAll()" title="立即归还当前所有受管进程的正常优先级">全部释放</button>
+                    <div style="position:relative;display:flex;align-items:center">
+                      <svg class="ico ico-xs" style="position:absolute;left:8px;color:#94a3b8;pointer-events:none" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                      <input class="mini-input" id="proc-search" style="max-width:170px;padding-left:25px" placeholder="搜索进程名或 PID..." oninput="renderManagedFiltered()" />
+                    </div>
+                  </div>
+                </div>
+                <div class="whitelist-bar">
+                  <div class="whitelist-bar-top">
+                    <span id="whitelist-title-text" style="font-size:12px;font-weight:700;color:#047857">进程白名单（永不收紧/降档/压制）</span>
+                    <input class="mini-input" id="inp-wl-name" list="wl-proc-datalist" style="flex:1;min-width:150px" placeholder="输入或选择任意运行中进程（支持省略 .exe，如 QuickLook）" onkeydown="if(event.key==='Enter')addWhitelistFromInput()" />
+                    <datalist id="wl-proc-datalist"></datalist>
+                    <button class="btn-sm" id="btn-add-wl-btn" onclick="addWhitelistFromInput()">+ 添加白名单</button>
+                  </div>
+                  <div class="whitelist-chips" id="whitelist-chips"></div>
+                </div>
+                <div class="proc-toolbar" id="proc-toolbar">
+                  <div class="filter-slider-thumb" id="filter-slider-thumb"></div>
+                  <button class="filter-pill active" data-filter="all" onclick="setProcFilter('all')"><span id="flt-lbl-all">全部</span></button>
+                  <button class="filter-pill" data-filter="storm" onclick="setProcFilter('storm')">
+                    <svg class="ico ico-xs" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                    <span id="flt-lbl-storm">风暴压制中</span>
+                  </button>
+                  <button class="filter-pill" data-filter="verylow" onclick="setProcFilter('verylow')"><span id="flt-lbl-verylow">VeryLow 内存档</span></button>
+                  <button class="filter-pill" data-filter="low" onclick="setProcFilter('low')"><span id="flt-lbl-low">Low 内存档</span></button>
+                </div>
+                <div class="proc-list cursor-list" id="proc-custom-list">
+                  <div class="list-hover-cursor"></div>
+                  <div class="list-rows" id="proc-custom-rows"></div>
+                </div>
+              </div>
+
+              <div class="sub-card spot-surface">
+                <div class="sub-card-hdr">
+                  <div>
+                    <div id="journal-title-text" style="font-weight:700;font-size:13px">实时调度与压制动作日志</div>
+                    <div class="card-sub" id="journal-sub-text">最近 30 条真实动作（可导出完整 24h JSON）</div>
+                  </div>
+                  <button class="btn-sm" onclick="doExportReport()">
+                    <svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    <span id="btn-export-json-text">导出 JSON</span>
+                  </button>
+                </div>
+                <div class="journal-list cursor-list" id="journal-list">
+                  <div class="list-hover-cursor"></div>
+                  <div class="list-rows" id="journal-rows"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 4: Quiet Ledger -->
+          <div class="tab-pane" id="tab-ledger">
+            <div class="ledger-grid">
+              <div class="ledger-stat spot-surface spot-sm">
+                <div class="k" id="lg-k-hours">累计静默守护</div>
+                <div class="v" id="lg-hours">--</div>
+                <div class="s" id="lg-s-hours">后台低调运行总时长</div>
+              </div>
+              <div class="ledger-stat spot-surface spot-sm">
+                <div class="k" id="lg-k-restraint">系统克制率</div>
+                <div class="v" id="lg-restraint">--</div>
+                <div class="s" id="lg-s-restraint">绝不乱杀、按需出手的采样比例</div>
+              </div>
+              <div class="ledger-stat spot-surface spot-sm">
+                <div class="k" id="lg-k-dyn">累计动态调度释放</div>
+                <div class="v" id="lg-dyn">--</div>
+                <div class="s" id="lg-s-dyn">多级工作集收敛累计效益</div>
+              </div>
+              <div class="ledger-stat spot-surface spot-sm">
+                <div class="k" id="lg-k-peaks">高压救急 / 工作集收紧</div>
+                <div class="v" id="lg-peaks">--</div>
+                <div class="s" id="lg-s-peaks">在内存告警边缘救回流畅度</div>
+              </div>
+              <div class="ledger-stat spot-surface spot-sm">
+                <div class="k" id="lg-k-full">全屏 / 游戏静音避让</div>
+                <div class="v" id="lg-full">--</div>
+                <div class="s" id="lg-s-full">前台独占娱乐创作零打扰</div>
+              </div>
+              <div class="ledger-stat spot-surface spot-sm">
+                <div class="k" id="lg-k-orphan">捕获并收敛孤儿链</div>
+                <div class="v" id="lg-orphan">--</div>
+                <div class="s" id="lg-s-orphan">父进程已退出却残留后台的进程</div>
+              </div>
+              <div class="ledger-stat spot-surface spot-sm">
+                <div class="k" id="lg-k-storm">压制派生风暴宿主</div>
+                <div class="v" id="lg-storm">--</div>
+                <div class="s" id="lg-s-storm">已阻断子进程狂刷句柄</div>
+              </div>
+              <div class="ledger-stat spot-surface spot-sm">
+                <div class="k" id="lg-k-leak">内核级异常目击次数</div>
+                <div class="v" id="lg-leak">--</div>
+                <div class="s" id="lg-leak-desc">历史僵尸内核对象追踪</div>
+              </div>
+            </div>
+
+            <div class="ledger-bottom-split">
+              <div class="sub-card spot-surface" style="min-height:135px;">
+                <div class="sub-card-hdr" style="padding:7px 11px;">
+                  <div>
+                    <div id="baseline-card-title-text" style="font-weight:700;font-size:13px">7天本机空载基线守恒对比</div>
+                    <div class="card-sub" id="baseline-card-sub-text">验证连续运行后空载真实物理占用是否守恒</div>
+                  </div>
+                  <span class="pill pill-slate" id="baseline-drift-badge">统计中</span>
+                </div>
+                <div class="cursor-list" id="baseline-table-wrap" style="flex:1;min-height:0;overflow-y:auto;padding:0 10px;">
+                  <div class="list-hover-cursor"></div>
+                  <table>
+                    <thead>
+                      <tr id="th-row-baselines"><th>日期</th><th class="num">最低真实占用</th><th class="num">最低私有提交</th><th class="num">虚机/容器锁页</th><th class="num">内核 Process 峰值</th></tr>
+                    </thead>
+                    <tbody id="tbl-baselines">
+                      <tr><td colspan="5" style="color:var(--muted)">暂无跨天记录</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="sub-card spot-surface" style="min-height:135px;">
+                <div class="sub-card-hdr" style="padding:7px 11px;">
+                  <div>
+                    <div id="culprit-card-title-text" style="font-weight:700;font-size:13px">后台虚高膨胀罪魁榜 Top 5</div>
+                    <div class="card-sub" id="culprit-card-sub-text">基于本地调度账本统计虚高膨胀与实测回收归因</div>
+                  </div>
+                  <span class="pill pill-blue" id="culprit-badge-text">真实归因</span>
+                </div>
+                <div class="cursor-list" id="culprit-table-wrap" style="flex:1;min-height:0;overflow-y:auto;padding:0 10px;">
+                  <div class="list-hover-cursor"></div>
+                  <table>
+                    <thead>
+                      <tr id="th-row-culprits"><th>后台进程</th><th class="num">收敛</th><th class="num">峰值工作集</th><th class="num">累计省下</th><th>策略</th></tr>
+                    </thead>
+                    <tbody id="tbl-culprits">
+                      <tr><td colspan="5" style="color:var(--muted)">暂无后台膨胀收敛归因记录</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <div class="export-toast" id="export-toast"></div>
+
+  <script>
+const TOKEN = "__MEMORA_TOKEN__";
+    const CIRCUMFERENCE = 2 * Math.PI * 66;
+    let latestState = null;
+    let procFilter = "all";
+    let windowMaximized = false;
+    const SERVER_LANG = "__MEMORA_LANG__";
+    let currentLang = (SERVER_LANG === "en-US" || SERVER_LANG === "zh-CN")
+      ? SERVER_LANG
+      : (localStorage.getItem("memora_lang") || ((navigator.language && navigator.language.toLowerCase().startsWith("en")) ? "en-US" : "zh-CN"));
+    let langSyncPendingUntil = 0;
+  </script>
+  <script src="/ui/i18n.js"></script>
+  <script src="/ui/app.js"></script>
+</body>
+</html>

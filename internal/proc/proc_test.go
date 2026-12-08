@@ -124,3 +124,18 @@ func TestCaptureBurstSpawners10ms(t *testing.T) {
 	defer cancel()
 	_ = CaptureBurstSpawners(ctx, 150*time.Millisecond, 10*time.Millisecond, 0)
 }
+
+func TestProcessETWTracerLifecycle(t *testing.T) {
+	tr := StartProcessETWTracer()
+	if tr == nil {
+		t.Fatalf("StartProcessETWTracer must never return nil")
+	}
+	defer tr.Close()
+	// Works cleanly whether running elevated (Active()==true) or standard user (Active()==false).
+	_ = tr.RatePerMin(time.Minute)
+	_ = tr.RecentSpawners(time.Minute, 150, nil)
+	tr.Close()
+	if tr.Active() {
+		t.Fatalf("expected tracer inactive after Close()")
+	}
+}

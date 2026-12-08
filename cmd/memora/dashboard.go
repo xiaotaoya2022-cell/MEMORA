@@ -57,6 +57,9 @@ type assessmentDTO struct {
 	AvailPct        float64                `json:"avail_pct"`
 	CommitBytes     uint64                 `json:"commit_bytes"`
 	TotalCommit     uint64                 `json:"total_commit_bytes"`
+	CommitPct       float64                `json:"commit_pct"`
+	CommitWarning   bool                   `json:"commit_warning,omitempty"`
+	CommitCritical  bool                   `json:"commit_critical,omitempty"`
 	KernelTotal     uint64                 `json:"kernel_total_bytes"`
 	KernelPaged     uint64                 `json:"kernel_paged_bytes"`
 	KernelNonpaged  uint64                 `json:"kernel_nonpaged_bytes"`
@@ -92,6 +95,7 @@ type assessmentDTO struct {
 	AFKFrozenNames        []string                `json:"afk_frozen_names,omitempty"`
 	SoftCappedCount       int                     `json:"soft_capped_count,omitempty"`
 	GitDirectOptimized    bool                    `json:"git_direct_optimized,omitempty"`
+	ETWActive             bool                    `json:"etw_active,omitempty"`
 }
 
 type bloatCulpritDTO struct {
@@ -214,6 +218,9 @@ func newDashboardServer(
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", d.handleIndex)
+	mux.HandleFunc("/ui/styles.css", d.handleUIStyles)
+	mux.HandleFunc("/ui/i18n.js", d.handleUII18N)
+	mux.HandleFunc("/ui/app.js", d.handleUIApp)
 	mux.HandleFunc("/favicon.ico", d.handleFavicon)
 	mux.HandleFunc("/logo.png", d.handleLogoPNG)
 	mux.HandleFunc("/manifest.json", d.handleManifest)
@@ -234,6 +241,7 @@ func newDashboardServer(
 	mux.HandleFunc("/api/burst-spawners", d.withAuth(d.handleBurstSpawners))
 	mux.HandleFunc("/api/reset-leaker", d.withAuth(d.handleResetLeaker))
 	mux.HandleFunc("/api/probe-kernel-leak", d.withAuth(d.handleProbeKernelLeak))
+	mux.HandleFunc("/api/restart-explorer", d.withAuth(d.handleRestartExplorer))
 
 	d.server = &http.Server{
 		Handler:           mux,
@@ -500,6 +508,10 @@ func toAssessmentDTO(a engine.Assessment) assessmentDTO {
 	if a.Snap.TotalPhys > 0 {
 		inUsePct = 100 - a.AvailPct
 	}
+	commitPct := a.CommitPct
+	if commitPct == 0 && a.Snap.TotalCommit > 0 {
+		commitPct = float64(a.Snap.Commit) / float64(a.Snap.TotalCommit) * 100
+	}
 	return assessmentDTO{
 		At:              a.At,
 		TotalPhysBytes:  a.Snap.TotalPhys,
@@ -509,6 +521,9 @@ func toAssessmentDTO(a engine.Assessment) assessmentDTO {
 		AvailPct:        finiteFloat(a.AvailPct),
 		CommitBytes:     a.Snap.Commit,
 		TotalCommit:     a.Snap.TotalCommit,
+		CommitPct:       finiteFloat(commitPct),
+		CommitWarning:   a.CommitWarning || commitPct >= 85,
+		CommitCritical:  a.CommitCritical || commitPct >= 92,
 		KernelTotal:     a.Snap.KernelTotal,
 		KernelPaged:     a.Snap.KernelPaged,
 		KernelNonpaged:  a.Snap.KernelNonpaged,
@@ -544,6 +559,7 @@ func toAssessmentDTO(a engine.Assessment) assessmentDTO {
 		AFKFrozenNames:        a.AFKFrozenNames,
 		SoftCappedCount:       a.SoftCappedCount,
 		GitDirectOptimized:    a.GitDirectOptimized,
+		ETWActive:             a.ETWActive,
 	}
 }
 
@@ -584,6 +600,24 @@ func (d *dashboardServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	html := strings.Replace(dashboardHTML, "__MEMORA_TOKEN__", d.token, 1)
 	html = strings.Replace(html, "__MEMORA_LANG__", lang, 1)
 	_, _ = w.Write([]byte(html))
+}
+
+func (d *dashboardServer) handleUIStyles(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(embeddedUIStylesCSS)
+}
+
+func (d *dashboardServer) handleUII18N(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(embeddedUII18NJS)
+}
+
+func (d *dashboardServer) handleUIApp(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(embeddedUIAppJS)
 }
 
 func (d *dashboardServer) handleFavicon(w http.ResponseWriter, r *http.Request) {
@@ -1343,8 +1377,8 @@ if ($unloadedIdleDrvs.Count -gt 0) {
   $actions.Add("已免重启热卸载 $($unloadedIdleDrvs.Count) 个闲置第三方内核钩子驱动 (" + ($unloadedIdleDrvs -join ', ') + ") 并设为按需加载")
 }
 
-# Safely place Git\mingw64\bin ahead of Git\bin/Git\cmd in both Machine and User PATH
-# so git.exe runs directly in 1 process instead of 2 (-50% process creation overhead).
+# Safely place Git\mingw64\bin ahead of Git\bin/Git\cmd in both Machine and User PATH,
+# deduplicate repeated PATH entries, and remove broken drive-less Git fragments (e.g. "Files\Git\cmd").
 $mingwBin = Join-Path $env:ProgramFiles 'Git\mingw64\bin'
 $gitBin = Join-Path $env:ProgramFiles 'Git\bin'
 $gitCmd = Join-Path $env:ProgramFiles 'Git\cmd'
@@ -1353,29 +1387,48 @@ if ((Test-Path (Join-Path $mingwBin 'git.exe')) -and (Test-Path (Join-Path $gitB
   foreach ($scope in @('Machine', 'User')) {
     $rawPath = [Environment]::GetEnvironmentVariable('Path', $scope)
     if ($rawPath) {
-      $parts = $rawPath -split ';' | Where-Object { $_.Trim() -ne '' }
+      $origParts = @($rawPath -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+      $dedup = New-Object System.Collections.Generic.List[string]
+      $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+      $changed = $false
+      foreach ($p in $origParts) {
+        if ($p -imatch '^Files\\Git\\') {
+          $changed = $true
+          continue
+        }
+        $norm = $p.TrimEnd('\')
+        if ($seen.Add($norm)) {
+          $dedup.Add($p)
+        } else {
+          $changed = $true
+        }
+      }
       $mingwIdx = -1; $shimIdx = -1
-      for ($i = 0; $i -lt $parts.Count; $i++) {
-        $c = $parts[$i].Trim().TrimEnd('\')
+      for ($i = 0; $i -lt $dedup.Count; $i++) {
+        $c = $dedup[$i].TrimEnd('\')
         if ($c -ieq $mingwBin -and $mingwIdx -lt 0) { $mingwIdx = $i }
         if (($c -ieq $gitBin -or $c -ieq $gitCmd) -and $shimIdx -lt 0) { $shimIdx = $i }
       }
       if ($shimIdx -ge 0 -and ($mingwIdx -lt 0 -or $mingwIdx -gt $shimIdx)) {
         $newParts = New-Object System.Collections.Generic.List[string]
-        for ($i = 0; $i -lt $parts.Count; $i++) {
+        for ($i = 0; $i -lt $dedup.Count; $i++) {
           if ($i -eq $shimIdx) { $newParts.Add($mingwBin) }
           if ($mingwIdx -ge 0 -and $i -eq $mingwIdx) { continue }
-          $newParts.Add($parts[$i])
+          $newParts.Add($dedup[$i])
         }
+        $dedup = $newParts
+        $changed = $true
+      }
+      if ($changed) {
         try {
-          [Environment]::SetEnvironmentVariable('Path', ($newParts -join ';'), $scope)
+          [Environment]::SetEnvironmentVariable('Path', ($dedup -join ';'), $scope)
           $optScopes.Add($scope)
         } catch {}
       }
     }
   }
   if ($optScopes.Count -gt 0) {
-    $actions.Add("已优化 " + ($optScopes -join '+') + " PATH 对齐 Git\mingw64\bin 直连（后续 Git 调用减半子进程派生）")
+    $actions.Add("已整理并优化 " + ($optScopes -join '+') + " PATH（去重并直连 Git\mingw64\bin，减半子进程派生）")
   }
 }
 
@@ -1636,6 +1689,27 @@ func (d *dashboardServer) handleProbeKernelLeak(w http.ResponseWriter, r *http.R
 		"ok":    true,
 		"probe": res,
 	})
+}
+
+func (d *dashboardServer) handleRestartExplorer(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	out, cmdErr := engine.RestartExplorer(ctx)
+	_, _, _ = d.refreshSnapshotNow(false)
+	resp := map[string]any{
+		"ok":     cmdErr == nil,
+		"output": out,
+		"state":  d.snapshotState(),
+	}
+	if cmdErr != nil {
+		resp["error"] = cmdErr.Error()
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (d *dashboardServer) handleWhitelist(w http.ResponseWriter, r *http.Request) {

@@ -55,6 +55,9 @@ type Assessment struct {
 	At              time.Time
 	Snap            winmem.Snapshot
 	AvailPct        float64
+	CommitPct       float64
+	CommitWarning   bool
+	CommitCritical  bool
 	WS              uint64
 	PrivateWS       uint64
 	Private         uint64
@@ -85,6 +88,7 @@ type Assessment struct {
 	AFKFrozenNames        []string `json:"afk_frozen_names,omitempty"`
 	SoftCappedCount       int      `json:"soft_capped_count,omitempty"`
 	GitDirectOptimized    bool     `json:"git_direct_optimized,omitempty"`
+	ETWActive             bool     `json:"etw_active,omitempty"`
 }
 
 // Plan is what the policy decided to do, and why.
@@ -199,6 +203,7 @@ type Engine struct {
 	lastServiceHealAt map[string]time.Time
 	stormLogAt        map[uint32]time.Time
 	afkLogAt          map[string]time.Time
+	etw               *proc.ProcessETWTracer
 }
 
 // New builds an engine around already-loaded settings.
@@ -225,6 +230,22 @@ func New(cfg config.Config, jr *journal.Journal) *Engine {
 		lastServiceHealAt: map[string]time.Time{},
 		stormLogAt:        map[uint32]time.Time{},
 		afkLogAt:          map[string]time.Time{},
+	}
+}
+
+// StartETW enables the real-time kernel process ETW consumer when running as Administrator.
+func (e *Engine) StartETW() bool {
+	if e.etw == nil {
+		e.etw = proc.StartProcessETWTracer()
+	}
+	return e.etw.Active()
+}
+
+// Close releases background resources (including the optional ETW session) cleanly.
+func (e *Engine) Close() {
+	if e.etw != nil {
+		e.etw.Close()
+		e.etw = nil
 	}
 }
 
@@ -278,6 +299,8 @@ func (e *Engine) Run(ctx context.Context, opts Options) error {
 	if e.lg != nil {
 		_ = e.lg.StartSession()
 	}
+	e.StartETW()
+	defer e.Close()
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -327,7 +350,7 @@ func (e *Engine) Step(opts Options) (Assessment, error) {
 
 	extras := winmem.ReadSystemExtras(s.Snap.PageSize)
 	_, tightNUMA := NUMADisparity(extras.NUMANodes)
-	a.SmartTier, a.SmartLabel = computeSmartTier(a.AvailPct, tightNUMA)
+	a.SmartTier, a.SmartLabel = computeSmartTierWithCommit(a.AvailPct, a.CommitPct, tightNUMA)
 
 	canAct := opts.Act && e.cfg.Mode == "guard" && !a.FullscreenQuiet
 	if opts.Act && e.cfg.Mode == "guard" {
@@ -387,9 +410,22 @@ func (e *Engine) Step(opts Options) (Assessment, error) {
 	}
 	a.SoftCappedCount = softCapped
 	a.GitDirectOptimized, _ = proc.EnsureGitDirectPath()
+	a.ETWActive = e.etw != nil && e.etw.Active()
 	a.AdaptiveCooldownProcs = e.AdaptiveCooldownNames()
-	e.maybeTriggerBurstCapture(a.SpawnRatePerMin, a.FullscreenQuiet)
-	a.BurstSpawners = e.BurstSpawners()
+	if a.ETWActive {
+		leakKB := 0.0
+		if e.lastLeakSuspected {
+			leakKB = 150.0
+		}
+		if etwStats := e.etw.RecentSpawners(5*time.Minute, leakKB, s.Procs); len(etwStats) > 0 {
+			a.BurstSpawners = etwStats
+		} else {
+			a.BurstSpawners = e.BurstSpawners()
+		}
+	} else {
+		e.maybeTriggerBurstCapture(a.SpawnRatePerMin, a.FullscreenQuiet)
+		a.BurstSpawners = e.BurstSpawners()
+	}
 	guardActive := opts.Act && e.cfg.Mode == "guard"
 	e.stepAFKSpawnFreeze(s, &a, family, guardActive)
 	e.stepAutonomousServiceHealer(s, canAct, a.FullscreenQuiet)
@@ -595,6 +631,11 @@ func (e *Engine) assess(s Sample) Assessment {
 	}
 
 	a.AvailPct = s.Snap.AvailablePercent()
+	if s.Snap.TotalCommit > 0 {
+		a.CommitPct = float64(s.Snap.Commit) / float64(s.Snap.TotalCommit) * 100
+		a.CommitWarning = a.CommitPct >= 85
+		a.CommitCritical = a.CommitPct >= 92
+	}
 	horizon := window / 60
 	signal := e.cfg.Thresholds.GrowthSignalMB
 

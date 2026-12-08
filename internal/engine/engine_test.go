@@ -718,7 +718,8 @@ func TestLeakForecastAndReboundExponentialBackoff(t *testing.T) {
 		t.Fatalf("expected quicklook to canonicalize to quicklook.exe, got %+v", wlRes)
 	}
 
-	// Verify computeSmartTier does not trigger false Tier 3 NUMA alarms at high free RAM.
+	// Verify computeSmartTier does not trigger false Tier 3 NUMA alarms at high free RAM,
+	// and computeSmartTierWithCommit escalates on high virtual Commit ratio.
 	if tier, _ := computeSmartTier(55.0, true); tier != 1 {
 		t.Fatalf("expected Tier 1 at 55%% avail even with tightNUMA=true, got %d", tier)
 	}
@@ -727,6 +728,33 @@ func TestLeakForecastAndReboundExponentialBackoff(t *testing.T) {
 	}
 	if tier, _ := computeSmartTier(10.0, false); tier != 3 {
 		t.Fatalf("expected Tier 3 at 10%% avail, got %d", tier)
+	}
+	if tier, _ := computeSmartTierWithCommit(50.0, 88.0, false); tier != 2 {
+		t.Fatalf("expected Tier 2 at 88%% commit even with 50%% phys avail, got %d", tier)
+	}
+	if tier, _ := computeSmartTierWithCommit(50.0, 95.0, false); tier != 3 {
+		t.Fatalf("expected Tier 3 at 95%% commit even with 50%% phys avail, got %d", tier)
+	}
+
+	// Verify high-zombie ComputeBreakdown (>110k zombies) does not artificially undercount zombie RAM.
+	hiSnap := winmem.Snapshot{
+		TotalPhys:   40 << 30,
+		AvailPhys:   2 << 30, // 38 GB InUse
+		KernelTotal: 4 << 30,
+	}
+	hiDeep := DeepDiagnosis{
+		SharedWSBytes: 5 << 30,
+		Leak: KernelLeakSummary{
+			Suspected:       true,
+			ProcessObjects:  186000,
+			ActiveProcesses: 400,
+			RelatedPoolByte: 1500 << 20,
+		},
+	}
+	hiBD := ComputeBreakdown(hiSnap, 8<<30, hiDeep)
+	// Expected darkInUse = 38 - 8 - 4 - 5 = 21 GB + 1.5 GB leakPool = ~22.5 GB (>20 GB, no 15.6 GB cap).
+	if hiBD.ZombieLeakBytes < 20<<30 {
+		t.Fatalf("expected >20 GB zombie leak for 186k dead processes, got %.2f GB", float64(hiBD.ZombieLeakBytes)/(1<<30))
 	}
 
 	eng := New(config.Default(), nil)
