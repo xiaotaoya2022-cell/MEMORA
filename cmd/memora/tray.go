@@ -227,6 +227,7 @@ func cmdTray(args []string) {
 
 	eng := engine.New(cfg, jr)
 	eng.StartETW()
+	eng.StartForegroundHook()
 	defer eng.Close()
 	if lg != nil {
 		eng.SetLedger(lg)

@@ -111,3 +111,70 @@ func TestClassifyHookDriver(t *testing.T) {
 		t.Fatalf("nvlddmkm.sys = (%s, %s), want (gpu_driver, low)", cat, risk)
 	}
 }
+
+func encodeUTF16LE(s string) []byte {
+	out := make([]byte, len(s)*2)
+	for i := 0; i < len(s); i++ {
+		out[i*2] = s[i]
+		out[i*2+1] = 0
+	}
+	return out
+}
+
+func TestInspectDriverProcessHooksUTF16AndObRef(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1. UTF-16LE dynamic API strings (MmGetSystemRoutineAddress UNICODE_STRING literals).
+	utf16Path := filepath.Join(tmp, "dyn_utf16.sys")
+	var buf []byte
+	buf = append(buf, []byte("PADDING")...)
+	buf = append(buf, encodeUTF16LE("PsSetCreateProcessNotifyRoutineEx")...)
+	buf = append(buf, 0, 0)
+	buf = append(buf, encodeUTF16LE("PsLookupProcessByProcessId")...)
+	if err := os.WriteFile(utf16Path, buf, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hooks := inspectDriverProcessHooks(utf16Path)
+	if len(hooks) != 2 || hooks[0] != "PsSetCreateProcessNotifyRoutine" || hooks[1] != "PsLookupProcessByProcessId" {
+		t.Fatalf("utf16 dynamic scan got %+v, want [PsSetCreateProcessNotifyRoutine PsLookupProcessByProcessId]", hooks)
+	}
+
+	// 2. ObReferenceObjectByHandleWithTag + PsProcessType must be detected and classified as medium.
+	obRefPath := filepath.Join(tmp, "obref_proc.sys")
+	var obBuf []byte
+	obBuf = append(obBuf, encodeUTF16LE("ObReferenceObjectByHandleWithTag")...)
+	obBuf = append(obBuf, 0, 0)
+	obBuf = append(obBuf, []byte("PsProcessType")...)
+	if err := os.WriteFile(obRefPath, obBuf, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hooks = inspectDriverProcessHooks(obRefPath)
+	if len(hooks) != 2 || hooks[0] != "ObReferenceObjectByHandle" || hooks[1] != "PsProcessType" {
+		t.Fatalf("obref+PsProcessType got %+v, want [ObReferenceObjectByHandle PsProcessType]", hooks)
+	}
+	if _, risk := classifyHookDriver("custom.sys", "Acme", hooks); risk != "medium" {
+		t.Fatalf("expected medium risk for ObReferenceObjectByHandle+PsProcessType, got %q", risk)
+	}
+
+	// 3. Standalone ObReferenceObjectByHandle WITHOUT PsProcessType must NOT be flagged.
+	benignPath := filepath.Join(tmp, "benign_event.sys")
+	if err := os.WriteFile(benignPath, []byte("ObReferenceObjectByHandle ExEventObjectType"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if hooks := inspectDriverProcessHooks(benignPath); len(hooks) != 0 {
+		t.Fatalf("expected nil for standalone ObReferenceObjectByHandle without PsProcessType, got %+v", hooks)
+	}
+
+	// 4. PsLookupProcessThreadByCid must be detected and classified as medium.
+	cidPath := filepath.Join(tmp, "cid_lookup.sys")
+	if err := os.WriteFile(cidPath, encodeUTF16LE("PsLookupProcessThreadByCid"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hooks = inspectDriverProcessHooks(cidPath)
+	if len(hooks) != 1 || hooks[0] != "PsLookupProcessThreadByCid" {
+		t.Fatalf("cid lookup got %+v, want [PsLookupProcessThreadByCid]", hooks)
+	}
+	if _, risk := classifyHookDriver("helper.sys", "Acme", hooks); risk != "medium" {
+		t.Fatalf("expected medium risk for PsLookupProcessThreadByCid, got %q", risk)
+	}
+}

@@ -171,6 +171,7 @@ type Engine struct {
 
 	seenParents      map[uint32]parentRecord
 	announcedOrphans map[uint32]bool
+	softMu           sync.Mutex
 	softState        map[uint32]softControl
 	qosDenied        map[uint32]bool
 	lastExtrasAt     time.Time
@@ -201,9 +202,10 @@ type Engine struct {
 	svcHealMu         sync.Mutex
 	svcHealInFlight   bool
 	lastServiceHealAt map[string]time.Time
-	stormLogAt        map[uint32]time.Time
+	stormLogAt        map[string]time.Time
 	afkLogAt          map[string]time.Time
 	etw               *proc.ProcessETWTracer
+	fgHook            *proc.ForegroundHook
 }
 
 // New builds an engine around already-loaded settings.
@@ -228,7 +230,7 @@ func New(cfg config.Config, jr *journal.Journal) *Engine {
 		afkParentPIDs:     map[uint32]uint32{},
 		procYieldMB:       map[string]float64{},
 		lastServiceHealAt: map[string]time.Time{},
-		stormLogAt:        map[uint32]time.Time{},
+		stormLogAt:        map[string]time.Time{},
 		afkLogAt:          map[string]time.Time{},
 	}
 }
@@ -241,8 +243,21 @@ func (e *Engine) StartETW() bool {
 	return e.etw.Active()
 }
 
-// Close releases background resources (including the optional ETW session) cleanly.
+// StartForegroundHook installs the event-driven Win32 EVENT_SYSTEM_FOREGROUND hook
+// so background QoS / MemoryPriority / SoftWSCap controls restore in ~1ms on window focus.
+func (e *Engine) StartForegroundHook() bool {
+	if e.fgHook == nil {
+		e.fgHook = proc.StartForegroundHook(e.OnForegroundChanged)
+	}
+	return e.fgHook != nil
+}
+
+// Close releases background resources (ETW session, foreground WinEvent hook) cleanly.
 func (e *Engine) Close() {
+	if e.fgHook != nil {
+		e.fgHook.Close()
+		e.fgHook = nil
+	}
 	if e.etw != nil {
 		e.etw.Close()
 		e.etw = nil
@@ -300,6 +315,7 @@ func (e *Engine) Run(ctx context.Context, opts Options) error {
 		_ = e.lg.StartSession()
 	}
 	e.StartETW()
+	e.StartForegroundHook()
 	defer e.Close()
 
 	ticker := time.NewTicker(interval)
@@ -401,6 +417,7 @@ func (e *Engine) Step(opts Options) (Assessment, error) {
 			}
 		}
 	}
+	e.softMu.Lock()
 	a.SoftManaged = len(e.softState)
 	softCapped := 0
 	for _, st := range e.softState {
@@ -408,6 +425,7 @@ func (e *Engine) Step(opts Options) (Assessment, error) {
 			softCapped++
 		}
 	}
+	e.softMu.Unlock()
 	a.SoftCappedCount = softCapped
 	a.GitDirectOptimized, _ = proc.EnsureGitDirectPath()
 	a.ETWActive = e.etw != nil && e.etw.Active()

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"memora/internal/config"
+	"memora/internal/journal"
 	"memora/internal/ledger"
 	"memora/internal/proc"
 	"memora/internal/winmem"
@@ -784,5 +785,63 @@ func TestLeakForecastAndReboundExponentialBackoff(t *testing.T) {
 	// Verify ApplySoftWorkingSetCap refuses system PIDs <= 4.
 	if err := proc.ApplySoftWorkingSetCap(4, 8<<20, 64<<20); err == nil {
 		t.Fatalf("expected ApplySoftWorkingSetCap to refuse system PID 4")
+	}
+}
+
+func TestOnForegroundChangedRestoresFamilyAndSiblings(t *testing.T) {
+	eng := New(config.Default(), nil)
+	eng.softMu.Lock()
+	eng.softState[1001] = softControl{Name: "Code.exe", ParentPID: 100, MemoryPriority: proc.MemoryPriorityLow}
+	eng.softState[1002] = softControl{Name: "node.exe", ParentPID: 1001, MemoryPriority: proc.MemoryPriorityVeryLow}
+	eng.softState[1003] = softControl{Name: "code.exe", ParentPID: 100, EcoQoS: true}
+	eng.softState[2001] = softControl{Name: "other.exe", ParentPID: 100, MemoryPriority: proc.MemoryPriorityVeryLow}
+	eng.softMu.Unlock()
+
+	eng.OnForegroundChanged(1001)
+
+	eng.softMu.Lock()
+	defer eng.softMu.Unlock()
+	for _, gone := range []uint32{1001, 1002, 1003} {
+		if _, ok := eng.softState[gone]; ok {
+			t.Fatalf("expected PID %d to be immediately restored and removed from softState", gone)
+		}
+	}
+	if _, ok := eng.softState[2001]; !ok {
+		t.Fatalf("expected unrelated background PID 2001 to remain in softState")
+	}
+}
+
+func TestStormLogDedupByProcessName(t *testing.T) {
+	dir := t.TempDir()
+	jr, err := journal.Open(dir)
+	if err != nil {
+		t.Fatalf("journal.Open: %v", err)
+	}
+	defer jr.Close()
+
+	eng := New(config.Default(), jr)
+	now := time.Now()
+
+	// Multiple distinct PIDs of WeChatAppEx.exe within 15 minutes must only emit 1 journal entry.
+	if !eng.recordStormSuppressionCycle(proc.Info{PID: 5001, Name: "WeChatAppEx.exe", WorkingSet: 60 << 20}, "cycle 1", now) {
+		t.Fatalf("expected first suppression cycle to record")
+	}
+	if eng.recordStormSuppressionCycle(proc.Info{PID: 5002, Name: "wechatappex.exe", WorkingSet: 64 << 20}, "cycle 2", now.Add(2*time.Minute)) {
+		t.Fatalf("expected second PID of same process within 15m to be deduplicated")
+	}
+	if eng.recordStormSuppressionCycle(proc.Info{PID: 5003, Name: "WeChatAppEx.exe", WorkingSet: 70 << 20}, "cycle 3", now.Add(14*time.Minute)) {
+		t.Fatalf("expected third PID at 14m to still be deduplicated")
+	}
+	// After 15 minutes, a fresh cycle should record again.
+	if !eng.recordStormSuppressionCycle(proc.Info{PID: 5004, Name: "WeChatAppEx.exe", WorkingSet: 75 << 20}, "cycle 4", now.Add(16*time.Minute)) {
+		t.Fatalf("expected suppression after 16m to record a fresh cycle")
+	}
+
+	entries, err := journal.Tail(jr.Path(), 20)
+	if err != nil {
+		t.Fatalf("journal.Tail: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 deduplicated storm journal entries, got %d", len(entries))
 	}
 }

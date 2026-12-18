@@ -111,6 +111,7 @@ var (
 	procDwmSetWindowAttribute            = dwmapi.NewProc("DwmSetWindowAttribute")
 	procDwmExtendFrameIntoClient         = dwmapi.NewProc("DwmExtendFrameIntoClientArea")
 	procCoInitializeEx                   = ole32.NewProc("CoInitializeEx")
+	procCoUninitialize                 = ole32.NewProc("CoUninitialize")
 	procEnumWindows                      = user32.NewProc("EnumWindows")
 	procIsWindow                         = user32.NewProc("IsWindow")
 	procIsWindowVisible                  = user32.NewProc("IsWindowVisible")
@@ -509,11 +510,44 @@ func fallbackFromNativeHost() {
 	}
 }
 
+var dashWindowInitOnce sync.Once
+var dashWndProcCB uintptr
+
+func ensureDashboardWindowClass(hInst uintptr) *uint16 {
+	className := mustUTF16(dashboardClassName)
+	dashWindowInitOnce.Do(func() {
+		bigIcon, smallIcon := loadAppIcons()
+		dashBigIcon = bigIcon
+		dashSmallIcon = smallIcon
+		if dashBgBrush == 0 {
+			// Porcelain background (#f3f6fb -> BGR 0x00FBF6F3) matching dashboard theme to prevent contrast flash.
+			dashBgBrush, _, _ = procCreateSolidBrush.Call(0x00FBF6F3)
+		}
+		dashWndProcCB = syscall.NewCallback(dashWndProc)
+		cursor, _, _ := procLoadCursorW.Call(0, idcArrow)
+		wc := wndClassExW{
+			CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+			LpfnWndProc:   dashWndProcCB,
+			HInstance:     hInst,
+			HIcon:         bigIcon,
+			HIconSm:       smallIcon,
+			HCursor:       cursor,
+			HbrBackground: dashBgBrush,
+			LpszClassName: className,
+		}
+		_, _, _ = procRegisterClassEx.Call(uintptr(unsafe.Pointer(&wc)))
+	})
+	return className
+}
+
 func runNativeDashboardWindow() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	_, _, _ = procCoInitializeEx.Call(0, coinitApartmentThreaded)
+	coHR, _, _ := procCoInitializeEx.Call(0, coinitApartmentThreaded)
+	if int32(coHR) >= 0 {
+		defer procCoUninitialize.Call()
+	}
 	_, _, _ = procSetProcessExplicitAppUserModelID.Call(uintptr(unsafe.Pointer(mustUTF16(dashboardAppUserID))))
 
 	defer func() {
@@ -523,29 +557,10 @@ func runNativeDashboardWindow() {
 		dashMu.Unlock()
 	}()
 
-	bigIcon, smallIcon := loadAppIcons()
-	dashBigIcon = bigIcon
-	dashSmallIcon = smallIcon
-	if dashBgBrush == 0 {
-		// Porcelain background (#f3f6fb -> BGR 0x00FBF6F3) matching dashboard theme to prevent contrast flash.
-		dashBgBrush, _, _ = procCreateSolidBrush.Call(0x00FBF6F3)
-	}
-
 	hInst, _, _ := procGetModuleHandle.Call(0)
-	cursor, _, _ := procLoadCursorW.Call(0, idcArrow)
-	className := mustUTF16(dashboardClassName)
-
-	wc := wndClassExW{
-		CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
-		LpfnWndProc:   syscall.NewCallback(dashWndProc),
-		HInstance:     hInst,
-		HIcon:         bigIcon,
-		HIconSm:       smallIcon,
-		HCursor:       cursor,
-		HbrBackground: dashBgBrush,
-		LpszClassName: className,
-	}
-	_, _, _ = procRegisterClassEx.Call(uintptr(unsafe.Pointer(&wc)))
+	className := ensureDashboardWindowClass(hInst)
+	bigIcon := dashBigIcon
+	smallIcon := dashSmallIcon
 
 	dpi := int32(96)
 	if procGetDpiForSystem.Find() == nil {
@@ -673,6 +688,7 @@ func cleanupWebView2COM() {
 		dashWVEnv = 0
 	}
 	if hadWV {
+		clearProcIconCaches()
 		go func() {
 			time.Sleep(150 * time.Millisecond)
 			runtime.GC()

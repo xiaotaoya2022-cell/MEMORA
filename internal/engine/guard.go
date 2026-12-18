@@ -17,6 +17,7 @@ type parentRecord struct {
 }
 
 type softControl struct {
+	ParentPID      uint32
 	MemoryPriority uint32
 	EcoQoS         bool
 	BelowNormal    bool
@@ -151,10 +152,72 @@ func restoreProcessControls(pid uint32, st softControl) {
 	}
 }
 
-func (e *Engine) restoreEligibleQoS(procs []proc.Info, family map[uint32]bool, spawnRate float64) {
-	if len(e.softState) == 0 {
+// OnForegroundChanged is invoked ~1ms after a Win32 EVENT_SYSTEM_FOREGROUND transition.
+// It immediately wakes any AFK-frozen process in the newly focused tree and restores
+// MemoryPriority / EcoQoS / BelowNormal / SoftWSCap for the focused PID, its children,
+// and same-name siblings without waiting for the next 10s sampling tick.
+func (e *Engine) OnForegroundChanged(fgPID uint32) {
+	if fgPID == 0 || fgPID == uint32(os.Getpid()) {
 		return
 	}
+
+	// 1. Immediate AFK wake (never nested with softMu).
+	var wakePIDs []uint32
+	e.afkMu.Lock()
+	for pid := range e.afkFrozenPIDs {
+		if pid == fgPID || e.afkParentPIDs[pid] == fgPID {
+			wakePIDs = append(wakePIDs, pid)
+			delete(e.afkFrozenPIDs, pid)
+			delete(e.afkParentPIDs, pid)
+		}
+	}
+	e.afkMu.Unlock()
+	for _, pid := range wakePIDs {
+		_ = proc.ResumeProcess(pid)
+	}
+
+	// 2. Immediate soft QoS / MemoryPriority / SoftWSCap restore.
+	e.softMu.Lock()
+	if len(e.softState) == 0 {
+		e.softMu.Unlock()
+		return
+	}
+	var fgName string
+	if st, ok := e.softState[fgPID]; ok && st.Name != "" {
+		fgName = st.Name
+	}
+	e.softMu.Unlock()
+
+	if fgName == "" {
+		fgName = proc.ProcessNameByPID(fgPID)
+	}
+
+	type restoreItem struct {
+		pid uint32
+		st  softControl
+	}
+	var toRestore []restoreItem
+	e.softMu.Lock()
+	for pid, st := range e.softState {
+		if pid == fgPID || st.ParentPID == fgPID || (fgName != "" && strings.EqualFold(st.Name, fgName)) {
+			toRestore = append(toRestore, restoreItem{pid: pid, st: st})
+			delete(e.softState, pid)
+		}
+	}
+	e.softMu.Unlock()
+
+	if len(toRestore) == 0 {
+		return
+	}
+	for _, item := range toRestore {
+		restoreProcessControls(item.pid, item.st)
+	}
+	if e.lg != nil {
+		e.lg.RecordSoft(0, len(toRestore))
+	}
+}
+
+func (e *Engine) restoreEligibleQoS(procs []proc.Info, family map[uint32]bool, spawnRate float64) {
 	alive := make(map[uint32]proc.Info, len(procs))
 	familyNames := make(map[string]bool)
 	for _, p := range procs {
@@ -163,16 +226,26 @@ func (e *Engine) restoreEligibleQoS(procs []proc.Info, family map[uint32]bool, s
 			familyNames[strings.ToLower(p.Name)] = true
 		}
 	}
-	restores := 0
+	type restoreItem struct {
+		pid uint32
+		st  softControl
+	}
+	var toRestore []restoreItem
+
+	e.softMu.Lock()
+	if len(e.softState) == 0 {
+		e.softMu.Unlock()
+		return
+	}
 	for pid, st := range e.softState {
 		p, ok := alive[pid]
 		if !ok {
 			delete(e.softState, pid)
 			delete(e.qosDenied, pid)
-			delete(e.stormLogAt, pid)
 			continue
 		}
 		st.Name = p.Name
+		st.ParentPID = p.ParentPID
 		st.WorkingSet = p.WorkingSet
 		st.Private = p.Private
 
@@ -187,32 +260,41 @@ func (e *Engine) restoreEligibleQoS(procs []proc.Info, family map[uint32]bool, s
 			shouldRestore = family[pid] || sameAppAsFG || e.isProtected(p.Name) || activeBurst
 		}
 		if shouldRestore {
-			restoreProcessControls(pid, st)
+			toRestore = append(toRestore, restoreItem{pid: pid, st: st})
 			delete(e.softState, pid)
-			restores++
 		} else {
 			e.softState[pid] = st
 		}
 	}
-	if e.lg != nil && restores > 0 {
-		e.lg.RecordSoft(0, restores)
+	e.softMu.Unlock()
+
+	for _, item := range toRestore {
+		restoreProcessControls(item.pid, item.st)
+	}
+	if e.lg != nil && len(toRestore) > 0 {
+		e.lg.RecordSoft(0, len(toRestore))
 	}
 }
 
 // RestoreAll immediately returns every MEMORA-managed process back to OS defaults.
 func (e *Engine) RestoreAll() {
 	e.resumeAllAFKFrozen()
-	if len(e.softState) == 0 {
-		return
+	type restoreItem struct {
+		pid uint32
+		st  softControl
 	}
-	restores := 0
+	var toRestore []restoreItem
+	e.softMu.Lock()
 	for pid, st := range e.softState {
-		restoreProcessControls(pid, st)
+		toRestore = append(toRestore, restoreItem{pid: pid, st: st})
 		delete(e.softState, pid)
-		restores++
 	}
-	if e.lg != nil && restores > 0 {
-		e.lg.RecordSoft(0, restores)
+	e.softMu.Unlock()
+	for _, item := range toRestore {
+		restoreProcessControls(item.pid, item.st)
+	}
+	if e.lg != nil && len(toRestore) > 0 {
+		e.lg.RecordSoft(0, len(toRestore))
 	}
 }
 
@@ -220,7 +302,9 @@ func (e *Engine) restoreFeature(mem, eco, below, storm bool) {
 	if storm {
 		e.resumeAllAFKFrozen()
 	}
+	e.softMu.Lock()
 	if len(e.softState) == 0 {
+		e.softMu.Unlock()
 		return
 	}
 	restores := 0
@@ -258,6 +342,7 @@ func (e *Engine) restoreFeature(mem, eco, below, storm bool) {
 			e.softState[pid] = st
 		}
 	}
+	e.softMu.Unlock()
 	if e.lg != nil && restores > 0 {
 		e.lg.RecordSoft(0, restores)
 	}
@@ -280,6 +365,7 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 	}
 	visibleWin := proc.VisibleWindowPIDs()
 
+	e.softMu.Lock()
 	for pid, st := range e.softState {
 		p, ok := alive[pid]
 		if !ok {
@@ -291,6 +377,7 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 			continue
 		}
 		st.Name = p.Name
+		st.ParentPID = p.ParentPID
 		st.WorkingSet = p.WorkingSet
 		st.Private = p.Private
 		if wantMem && st.MemoryPriority == proc.MemoryPriorityLow &&
@@ -341,6 +428,7 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 
 	var cands []proc.Info
 	if len(family) == 0 {
+		e.softMu.Unlock()
 		// Foreground window is transitioning/locked; never downgrade processes blindly.
 		return
 	}
@@ -393,6 +481,7 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 		}
 		st := softControl{
 			Name:       p.Name,
+			ParentPID:  p.ParentPID,
 			WorkingSet: p.WorkingSet,
 			Private:    p.Private,
 			ManagedAt:  s.At,
@@ -428,6 +517,7 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 			e.qosDenied[p.PID] = true
 		}
 	}
+	e.softMu.Unlock()
 	if e.lg != nil && applied > 0 {
 		e.lg.RecordSoft(applied, 0)
 	}

@@ -86,6 +86,7 @@ func (e *Engine) ConfigSnapshot() config.Config {
 // ManagedProcesses returns a sorted snapshot of processes currently throttled by MEMORA.
 func (e *Engine) ManagedProcesses() []ManagedProcessInfo {
 	now := time.Now()
+	e.softMu.Lock()
 	out := make([]ManagedProcessInfo, 0, len(e.softState))
 	for pid, st := range e.softState {
 		prio := "Normal"
@@ -112,6 +113,7 @@ func (e *Engine) ManagedProcesses() []ManagedProcessInfo {
 			ManagedSeconds:   sec,
 		})
 	}
+	e.softMu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].StormThrottled != out[j].StormThrottled {
 			return out[i].StormThrottled
@@ -430,7 +432,10 @@ func (e *Engine) trimCandidates(
 		if rebounds >= 30 && minWSMB >= 60 && p.WorkingSet < 120<<20 {
 			continue
 		}
-		if st, ok := e.softState[p.PID]; ok && st.MemoryPriority == proc.MemoryPriorityVeryLow && minWSMB >= 50 {
+		e.softMu.Lock()
+		st, hasSoft := e.softState[p.PID]
+		e.softMu.Unlock()
+		if hasSoft && st.MemoryPriority == proc.MemoryPriorityVeryLow && minWSMB >= 50 {
 			if rebounds >= 2 || now.Sub(e.trimmedPIDs[p.PID]) < 30*time.Minute {
 				continue
 			}
@@ -518,8 +523,10 @@ func (e *Engine) OptimizeWithMode(extreme bool) (OptimizeResult, error) {
 
 	for _, p := range targets {
 		if p.SessionID != 0 {
+			e.softMu.Lock()
 			st := e.softState[p.PID]
 			st.Name = p.Name
+			st.ParentPID = p.ParentPID
 			st.WorkingSet = p.WorkingSet
 			st.Private = p.Private
 			if st.ManagedAt.IsZero() {
@@ -545,6 +552,7 @@ func (e *Engine) OptimizeWithMode(extreme bool) (OptimizeResult, error) {
 			if st.MemoryPriority != 0 || st.EcoQoS || st.BelowNormal {
 				e.softState[p.PID] = st
 			}
+			e.softMu.Unlock()
 		}
 
 		if delta, err := proc.TrimWorkingSetMeasured(p.PID); err == nil {

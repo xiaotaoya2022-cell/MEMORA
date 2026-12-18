@@ -1013,7 +1013,15 @@ const SVG = {
             const poolInfo = hd.pool_tag
               ? (" · " + (isEn ? "Pool " : "关联池 ") + "<code>" + esc(hd.pool_tag) + "</code>(" + fmtBytes(hd.pool_bytes) + (hd.pool_active >= 1000 ? (", " + hd.pool_active + (isEn ? " objs" : "对象")) : "") + ")")
               : "";
-            const hooksShort = (hd.hooks || []).map(h => h.replace("PsSetCreateProcessNotifyRoutine", "CreateProcNotify").replace("PsLookupProcessByProcessId", "LookupProcByPID").replace("PsSetCreateThreadNotifyRoutine", "CreateThreadNotify")).join(", ");
+            const hooksShort = (hd.hooks || []).map(h => h
+              .replace("PsSetCreateProcessNotifyRoutine", "CreateProcNotify")
+              .replace("PsLookupProcessByProcessId", "LookupProcByPID")
+              .replace("PsLookupProcessThreadByCid", "LookupProcThread")
+              .replace("PsSetLoadImageNotifyRoutine", "LoadImageNotify")
+              .replace("ObReferenceObjectByHandle", "ObRefByHandle")
+              .replace("ObReferenceObjectByPointer", "ObRefByPtr")
+              .replace("PsSetCreateThreadNotifyRoutine", "CreateThreadNotify")
+            ).join(", ");
             return '<div style="margin-top:3px">' + rPill + ' <code>' + esc(hd.name) + '</code>' + ver + comp + ' [' + esc(hooksShort) + ']' + poolInfo + '</div>';
           }).join("");
           const hdrTxt = isEn

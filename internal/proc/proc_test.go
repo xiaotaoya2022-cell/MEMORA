@@ -139,3 +139,12 @@ func TestProcessETWTracerLifecycle(t *testing.T) {
 		t.Fatalf("expected tracer inactive after Close()")
 	}
 }
+
+func TestForegroundHookStartStop(t *testing.T) {
+	hk := StartForegroundHook(func(pid uint32) {})
+	if hk == nil {
+		t.Skip("SetWinEventHook unavailable in current desktop session")
+	}
+	hk.Close()
+	hk.Close() // idempotent
+}

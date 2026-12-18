@@ -41,8 +41,43 @@ var processHookSymbols = []string{
 	"PsSetCreateProcessNotifyRoutine",
 	"ObRegisterCallbacks",
 	"PsLookupProcessByProcessId",
+	"PsLookupProcessThreadByCid",
+	"PsSetLoadImageNotifyRoutineEx",
+	"PsSetLoadImageNotifyRoutine",
+	"ObReferenceObjectByHandleWithTag",
+	"ObReferenceObjectByHandle",
+	"ObReferenceObjectByPointerWithTag",
+	"ObReferenceObjectByPointer",
+	"PsProcessType",
 	"ObfReferenceObject",
+	"PsSetCreateThreadNotifyRoutineEx",
 	"PsSetCreateThreadNotifyRoutine",
+}
+
+type hookSymbolPattern struct {
+	sym          string
+	norm         string
+	asciiBytes   []byte
+	utf16leBytes []byte
+}
+
+var processHookPatterns []hookSymbolPattern
+
+func init() {
+	processHookPatterns = make([]hookSymbolPattern, 0, len(processHookSymbols))
+	for _, sym := range processHookSymbols {
+		u16 := make([]byte, len(sym)*2)
+		for i := 0; i < len(sym); i++ {
+			u16[i*2] = sym[i]
+			u16[i*2+1] = 0
+		}
+		processHookPatterns = append(processHookPatterns, hookSymbolPattern{
+			sym:          sym,
+			norm:         normalizeHookName(sym),
+			asciiBytes:   []byte(sym),
+			utf16leBytes: u16,
+		})
+	}
 }
 
 var (
@@ -158,16 +193,26 @@ func classifyHookDriver(name, company string, hooks []string) (category, risk st
 	hasCreateProc := false
 	hasObReg := false
 	hasLookup := false
+	hasLoadImg := false
+	hasProcessType := false
+	hasObjRef := false
 	for _, h := range hooks {
 		switch {
 		case strings.HasPrefix(h, "PsSetCreateProcessNotifyRoutine"):
 			hasCreateProc = true
 		case h == "ObRegisterCallbacks":
 			hasObReg = true
-		case h == "PsLookupProcessByProcessId":
+		case h == "PsLookupProcessByProcessId" || h == "PsLookupProcessThreadByCid":
 			hasLookup = true
+		case strings.HasPrefix(h, "PsSetLoadImageNotifyRoutine"):
+			hasLoadImg = true
+		case h == "PsProcessType":
+			hasProcessType = true
+		case h == "ObReferenceObjectByHandle" || h == "ObReferenceObjectByPointer" || h == "ObfReferenceObject":
+			hasObjRef = true
 		}
 	}
+	hasProcessRef := hasProcessType && hasObjRef
 
 	// Virtualization / sandbox / hardening drivers (VirtualBox, VMware, MuMu, etc.)
 	if strings.Contains(lowName, "vbox") || strings.Contains(lowName, "mumu") ||
@@ -195,26 +240,38 @@ func classifyHookDriver(name, company string, hooks []string) (category, risk st
 	if strings.Contains(lowName, "wfp") || strings.Contains(lowName, "netfilter") ||
 		strings.Contains(lowName, "wintun") || strings.Contains(lowName, "tap") ||
 		strings.Contains(lowComp, "win 7 ddk") || strings.Contains(lowComp, "wireguard") {
-		if hasCreateProc {
-			return "wfp_hook", "medium"
-		}
-		if hasLookup {
+		if hasCreateProc || hasLookup || hasLoadImg || hasProcessRef {
 			return "wfp_hook", "medium"
 		}
 		return "wfp_hook", "low"
 	}
 
-	if hasCreateProc {
+	if hasCreateProc || hasObReg {
 		return "other", "high"
 	}
-	if hasLookup {
+	if hasLookup || hasLoadImg || hasProcessRef {
 		return "other", "medium"
 	}
 	return "other", "low"
 }
 
+func hasPrimaryProcessHook(found map[string]bool) bool {
+	if found["PsSetCreateProcessNotifyRoutine"] ||
+		found["ObRegisterCallbacks"] ||
+		found["PsLookupProcessByProcessId"] ||
+		found["PsLookupProcessThreadByCid"] ||
+		found["PsSetLoadImageNotifyRoutine"] {
+		return true
+	}
+	if found["PsProcessType"] && (found["ObReferenceObjectByHandle"] || found["ObReferenceObjectByPointer"] || found["ObfReferenceObject"]) {
+		return true
+	}
+	return false
+}
+
 func inspectDriverProcessHooks(path string) []string {
 	found := make(map[string]bool)
+	hasDynamicResolver := false
 
 	// Primary: authoritative PE Import Table parsing via Go stdlib debug/pe.
 	if f, err := pe.Open(path); err == nil {
@@ -225,9 +282,12 @@ func inspectDriverProcessHooks(path string) []string {
 				if idx := strings.IndexByte(sym, ':'); idx > 0 {
 					name = sym[:idx]
 				}
-				for _, target := range processHookSymbols {
-					if name == target {
-						found[normalizeHookName(target)] = true
+				if name == "MmGetSystemRoutineAddress" || name == "MmGetSystemRoutineAddressEx" {
+					hasDynamicResolver = true
+				}
+				for _, pat := range processHookPatterns {
+					if name == pat.sym {
+						found[pat.norm] = true
 					}
 				}
 			}
@@ -235,23 +295,26 @@ func inspectDriverProcessHooks(path string) []string {
 		_ = f.Close()
 	}
 
-	// Secondary fallback: some kernel drivers resolve APIs dynamically via MmGetSystemRoutineAddress
-	// (UTF-16LE or ASCII string literals) instead of static IAT entries.
-	if len(found) == 0 {
-		if data, err := os.ReadFile(path); err == nil {
-			for _, target := range processHookSymbols {
-				if bytes.Contains(data, []byte(target)) {
-					found[normalizeHookName(target)] = true
+	// Secondary scan: kernel drivers often resolve APIs dynamically via MmGetSystemRoutineAddress
+	// using UTF-16LE UNICODE_STRING literals (or ASCII), even when statically importing other symbols
+	// such as ObfReferenceObject. Cap raw scan to 16 MiB to avoid reading huge GPU driver blobs.
+	const maxRawScanSize = 16 << 20
+	if hasDynamicResolver || !hasPrimaryProcessHook(found) {
+		if info, err := os.Stat(path); err == nil && !info.IsDir() && info.Size() > 0 && info.Size() <= maxRawScanSize {
+			if data, err := os.ReadFile(path); err == nil {
+				for _, pat := range processHookPatterns {
+					if found[pat.norm] {
+						continue
+					}
+					if bytes.Contains(data, pat.asciiBytes) || bytes.Contains(data, pat.utf16leBytes) {
+						found[pat.norm] = true
+					}
 				}
 			}
 		}
 	}
 
-	if len(found) == 0 {
-		return nil
-	}
-	// Only return drivers that have at least one process/callback hook (ignore standalone ObfReferenceObject).
-	if !found["PsSetCreateProcessNotifyRoutine"] && !found["ObRegisterCallbacks"] && !found["PsLookupProcessByProcessId"] {
+	if !hasPrimaryProcessHook(found) {
 		return nil
 	}
 
@@ -259,6 +322,11 @@ func inspectDriverProcessHooks(path string) []string {
 		"PsSetCreateProcessNotifyRoutine",
 		"ObRegisterCallbacks",
 		"PsLookupProcessByProcessId",
+		"PsLookupProcessThreadByCid",
+		"PsSetLoadImageNotifyRoutine",
+		"ObReferenceObjectByHandle",
+		"ObReferenceObjectByPointer",
+		"PsProcessType",
 		"ObfReferenceObject",
 		"PsSetCreateThreadNotifyRoutine",
 	}
@@ -272,10 +340,20 @@ func inspectDriverProcessHooks(path string) []string {
 }
 
 func normalizeHookName(sym string) string {
-	if strings.HasPrefix(sym, "PsSetCreateProcessNotifyRoutine") {
+	switch {
+	case strings.HasPrefix(sym, "PsSetCreateProcessNotifyRoutine"):
 		return "PsSetCreateProcessNotifyRoutine"
+	case strings.HasPrefix(sym, "PsSetCreateThreadNotifyRoutine"):
+		return "PsSetCreateThreadNotifyRoutine"
+	case strings.HasPrefix(sym, "PsSetLoadImageNotifyRoutine"):
+		return "PsSetLoadImageNotifyRoutine"
+	case strings.HasPrefix(sym, "ObReferenceObjectByHandle"):
+		return "ObReferenceObjectByHandle"
+	case strings.HasPrefix(sym, "ObReferenceObjectByPointer"):
+		return "ObReferenceObjectByPointer"
+	default:
+		return sym
 	}
-	return sym
 }
 
 func readFileVersionCompany(path string) (company, fileVersion string) {

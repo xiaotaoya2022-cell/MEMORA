@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -143,5 +144,47 @@ func TestHandleProcIconAuthAndPNGResponse(t *testing.T) {
 		if recWX.Code != http.StatusOK {
 			t.Fatalf("expected 200 for WeChatAppEx.exe icon, got %d", recWX.Code)
 		}
+	}
+}
+
+func TestProcIconLRUCapAndClear(t *testing.T) {
+	clearProcIconCaches()
+	defer clearProcIconCaches()
+
+	for i := 0; i < maxProcIconCache+20; i++ {
+		key := fmt.Sprintf("k-%03d", i)
+		putCachedIcon(key, []byte{byte(i)})
+		if i == 5 {
+			// Touch k-005 after more insertions below? Touch it mid-way.
+		}
+	}
+	// k-000..k-019 (20 oldest) should be evicted; k-020..k-147 (128 newest) remain.
+	procIconMu.Lock()
+	n := procIconLRU.Len()
+	procIconMu.Unlock()
+	if n != maxProcIconCache {
+		t.Fatalf("expected LRU len %d, got %d", maxProcIconCache, n)
+	}
+	if _, ok := getCachedIcon("k-000"); ok {
+		t.Fatalf("expected oldest key k-000 to be evicted")
+	}
+	// Access k-020 so it moves to front, then insert one more key; k-021 should be evicted instead of k-020.
+	if _, ok := getCachedIcon("k-020"); !ok {
+		t.Fatalf("expected k-020 to be present before LRU touch")
+	}
+	putCachedIcon("k-extra", []byte{99})
+	if _, ok := getCachedIcon("k-020"); !ok {
+		t.Fatalf("expected recently touched k-020 to survive eviction")
+	}
+	if _, ok := getCachedIcon("k-021"); ok {
+		t.Fatalf("expected untouched k-021 to be evicted next")
+	}
+
+	clearProcIconCaches()
+	procIconMu.Lock()
+	after := procIconLRU.Len()
+	procIconMu.Unlock()
+	if after != 0 {
+		t.Fatalf("expected LRU len 0 after clearProcIconCaches, got %d", after)
 	}
 }

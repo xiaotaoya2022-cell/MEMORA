@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"container/list"
 	"encoding/xml"
 	"image"
 	"image/png"
@@ -24,8 +25,9 @@ const (
 	shgfiLargeIcon                 = 0x000000000
 	dibRGBColors                   = 0
 	biRGB                          = 0
-	maxProcIconCache               = 768
-	maxNamePathCache               = 1024
+	maxProcIconCache               = 128
+	maxNamePathCache               = 256
+	maxPIDPathCache                = 256
 
 	wmGetIcon       = 0x007F
 	wmIconSmall     = 0
@@ -61,8 +63,9 @@ var (
 	procIconQueryFullProcessImage = iconKernel.NewProc("QueryFullProcessImageNameW")
 	procIconCloseHandle           = iconKernel.NewProc("CloseHandle")
 
-	procIconMu        sync.RWMutex
-	procIconCache     = map[string][]byte{}
+	procIconMu        sync.Mutex
+	procIconLRU       = list.New()
+	procIconMap       = map[string]*list.Element{}
 	procNamePathCache = map[string]string{}
 	procPIDPathCache  = map[uint32]string{}
 
@@ -72,6 +75,11 @@ var (
 	enumWinPID  uint32
 	enumWinHWND uintptr
 )
+
+type iconCacheEntry struct {
+	key  string
+	data []byte
+}
 
 type shFileInfoW struct {
 	HIcon         uintptr
@@ -136,10 +144,16 @@ func getCachedIcon(key string) ([]byte, bool) {
 	if key == "" {
 		return nil, false
 	}
-	procIconMu.RLock()
-	v, ok := procIconCache[key]
-	procIconMu.RUnlock()
-	return v, ok
+	procIconMu.Lock()
+	el, ok := procIconMap[key]
+	if ok {
+		procIconLRU.MoveToFront(el)
+		data := el.Value.(iconCacheEntry).data
+		procIconMu.Unlock()
+		return data, true
+	}
+	procIconMu.Unlock()
+	return nil, false
 }
 
 func putCachedIcon(key string, data []byte) {
@@ -147,10 +161,30 @@ func putCachedIcon(key string, data []byte) {
 		return
 	}
 	procIconMu.Lock()
-	if len(procIconCache) >= maxProcIconCache {
-		procIconCache = map[string][]byte{}
+	if el, ok := procIconMap[key]; ok {
+		el.Value = iconCacheEntry{key: key, data: data}
+		procIconLRU.MoveToFront(el)
+		procIconMu.Unlock()
+		return
 	}
-	procIconCache[key] = data
+	el := procIconLRU.PushFront(iconCacheEntry{key: key, data: data})
+	procIconMap[key] = el
+	for procIconLRU.Len() > maxProcIconCache {
+		tail := procIconLRU.Back()
+		if tail == nil {
+			break
+		}
+		procIconLRU.Remove(tail)
+		delete(procIconMap, tail.Value.(iconCacheEntry).key)
+	}
+	procIconMu.Unlock()
+}
+
+func clearProcIconCaches() {
+	procIconMu.Lock()
+	procIconLRU.Init()
+	procIconMap = map[string]*list.Element{}
+	procPIDPathCache = map[uint32]string{}
 	procIconMu.Unlock()
 }
 
@@ -171,9 +205,9 @@ func lookupNamePath(name string) string {
 	if name == "" {
 		return ""
 	}
-	procIconMu.RLock()
+	procIconMu.Lock()
 	p := procNamePathCache[strings.ToLower(strings.TrimSpace(name))]
-	procIconMu.RUnlock()
+	procIconMu.Unlock()
 	return p
 }
 
@@ -319,9 +353,9 @@ func queryProcessExePath(pid uint32) string {
 	if pid <= 4 {
 		return ""
 	}
-	procIconMu.RLock()
+	procIconMu.Lock()
 	cached, ok := procPIDPathCache[pid]
-	procIconMu.RUnlock()
+	procIconMu.Unlock()
 	if ok {
 		return cached
 	}
@@ -345,7 +379,7 @@ func queryProcessExePath(pid uint32) string {
 	}
 	path := syscall.UTF16ToString(buf[:size])
 	procIconMu.Lock()
-	if len(procPIDPathCache) >= maxNamePathCache {
+	if len(procPIDPathCache) >= maxPIDPathCache {
 		procPIDPathCache = map[uint32]string{}
 	}
 	procPIDPathCache[pid] = path

@@ -107,7 +107,10 @@ func (e *Engine) trackSpawns(s Sample, family map[uint32]bool, act bool) (float6
 						Name:       bs.ParentName,
 						ChildCount: bs.CapturedCount,
 					}
-					if cur, ok := e.softState[bs.ParentPID]; ok && cur.StormThrottled {
+					e.softMu.Lock()
+					cur, ok := e.softState[bs.ParentPID]
+					e.softMu.Unlock()
+					if ok && cur.StormThrottled {
 						st.Throttled = true
 					}
 					byParent[bs.ParentPID] = len(top)
@@ -138,7 +141,7 @@ func (e *Engine) trackSpawns(s Sample, family map[uint32]bool, act bool) (float6
 				familyNames[strings.ToLower(p.Name)] = true
 			}
 		}
-		throttledCount := 0
+		recordedCycles := 0
 		for i := range top {
 			sp := &top[i]
 			if sp.Throttled {
@@ -153,9 +156,11 @@ func (e *Engine) trackSpawns(s Sample, family map[uint32]bool, act bool) (float6
 			}
 			reason := fmt.Sprintf("检测到子进程派生异常 (%.0f 个/分)，5分钟内 %s(%d) 派生 %d 次，已施加 EcoQoS + BelowNormal 压制",
 				kernelRate, p.Name, p.PID, sp.ChildCount)
-			if e.applyStormThrottle(p, family, reason, now) {
+			if applied, fresh := e.applyStormThrottle(p, family, reason, now); applied {
 				sp.Throttled = true
-				throttledCount++
+				if fresh {
+					recordedCycles++
+				}
 				if e.cfg.Actions.AutoLearnStormList && sp.ChildCount >= 15 && !e.hasProtectedAncestor(p.PID, byPID) {
 					e.learnSuppressedSpawner(p.Name)
 				}
@@ -166,12 +171,12 @@ func (e *Engine) trackSpawns(s Sample, family map[uint32]bool, act bool) (float6
 				continue
 			}
 			reason := fmt.Sprintf("自动压制名单命中后台派生宿主 %s(%d)", p.Name, p.PID)
-			if e.applyStormThrottle(p, family, reason, now) {
-				throttledCount++
+			if applied, fresh := e.applyStormThrottle(p, family, reason, now); applied && fresh {
+				recordedCycles++
 			}
 		}
-		if e.lg != nil && throttledCount > 0 {
-			e.lg.RecordStormSuppression(throttledCount)
+		if e.lg != nil && recordedCycles > 0 {
+			e.lg.RecordStormSuppression(recordedCycles)
 		}
 	}
 
@@ -193,6 +198,8 @@ func (e *Engine) SuppressActiveSpawnersNow() (int, int) {
 		aliveMap[p.PID] = p
 	}
 
+	restores := 0
+	e.softMu.Lock()
 	for pid, st := range e.softState {
 		if !st.StormThrottled {
 			continue
@@ -201,15 +208,18 @@ func (e *Engine) SuppressActiveSpawnersNow() (int, int) {
 		if !ok || family[pid] || proc.IsShellOrSystemHost(p.Name) || e.isProtected(p.Name) || e.isStormProtected(p.Name) {
 			restoreProcessControls(pid, st)
 			delete(e.softState, pid)
-			if e.lg != nil {
-				e.lg.RecordSoft(0, 1)
-			}
+			restores++
 		}
+	}
+	e.softMu.Unlock()
+	if e.lg != nil && restores > 0 {
+		e.lg.RecordSoft(0, restores)
 	}
 
 	spawners := e.aggregateSpawnersLocked(aliveMap, now)
 
 	throttledCount := 0
+	recordedCycles := 0
 	handled := map[uint32]bool{}
 	for _, sp := range spawners {
 		if sp.ChildCount < 2 {
@@ -220,8 +230,11 @@ func (e *Engine) SuppressActiveSpawnersNow() (int, int) {
 			continue
 		}
 		reason := fmt.Sprintf("手动压制高频派生源：5分钟内 %s(%d) 派生 %d 次子进程", p.Name, p.PID, sp.ChildCount)
-		if e.applyStormThrottle(p, family, reason, now) {
+		if applied, fresh := e.applyStormThrottle(p, family, reason, now); applied {
 			throttledCount++
+			if fresh {
+				recordedCycles++
+			}
 			if e.cfg.Actions.AutoLearnStormList {
 				e.learnSuppressedSpawner(p.Name)
 			}
@@ -244,15 +257,19 @@ func (e *Engine) SuppressActiveSpawnersNow() (int, int) {
 		default:
 			continue
 		}
-		if e.applyStormThrottle(p, family, reason, now) {
+		if applied, fresh := e.applyStormThrottle(p, family, reason, now); applied {
 			throttledCount++
+			if fresh {
+				recordedCycles++
+			}
 		}
 	}
-	if e.lg != nil && throttledCount > 0 {
-		e.lg.RecordStormSuppression(throttledCount)
+	if e.lg != nil && recordedCycles > 0 {
+		e.lg.RecordStormSuppression(recordedCycles)
 	}
 
 	totalThrottled := 0
+	e.softMu.Lock()
 	for pid, st := range e.softState {
 		if st.StormThrottled {
 			if _, ok := aliveMap[pid]; ok {
@@ -260,6 +277,7 @@ func (e *Engine) SuppressActiveSpawnersNow() (int, int) {
 			}
 		}
 	}
+	e.softMu.Unlock()
 	return throttledCount, totalThrottled
 }
 
@@ -285,6 +303,7 @@ func (e *Engine) aggregateSpawnersLocked(aliveMap map[uint32]proc.Info, now time
 	e.spawnEvents = kept
 
 	out := make([]SpawnerStat, 0, len(agg))
+	e.softMu.Lock()
 	for _, st := range agg {
 		if _, alive := aliveMap[st.PID]; !alive {
 			continue
@@ -294,22 +313,26 @@ func (e *Engine) aggregateSpawnersLocked(aliveMap map[uint32]proc.Info, now time
 		}
 		out = append(out, *st)
 	}
+	e.softMu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].ChildCount > out[j].ChildCount })
 	return out
 }
 
-func (e *Engine) applyStormThrottle(p proc.Info, family map[uint32]bool, reason string, now time.Time) bool {
+func (e *Engine) applyStormThrottle(p proc.Info, family map[uint32]bool, reason string, now time.Time) (applied bool, freshCycle bool) {
 	selfPID := uint32(os.Getpid())
 	if p.PID == selfPID || p.PID <= 4 || family[p.PID] ||
 		proc.IsShellOrSystemHost(p.Name) || e.isProtected(p.Name) || e.isStormProtected(p.Name) ||
 		e.qosDenied[p.PID] {
-		return false
+		return false, false
 	}
+	e.softMu.Lock()
 	st := e.softState[p.PID]
 	if st.StormThrottled {
-		return false
+		e.softMu.Unlock()
+		return false, false
 	}
 	st.Name = p.Name
+	st.ParentPID = p.ParentPID
 	st.WorkingSet = p.WorkingSet
 	st.Private = p.Private
 	if st.ManagedAt.IsZero() {
@@ -337,28 +360,47 @@ func (e *Engine) applyStormThrottle(p proc.Info, family map[uint32]bool, reason 
 	if st.EcoQoS || st.BelowNormal || st.MemoryPriority != 0 {
 		st.StormThrottled = true
 		e.softState[p.PID] = st
+		e.softMu.Unlock()
 		if changed {
-			if e.stormLogAt == nil {
-				e.stormLogAt = map[uint32]time.Time{}
-			}
-			if lastLog, seen := e.stormLogAt[p.PID]; !seen || now.Sub(lastLog) >= 15*time.Minute {
-				e.stormLogAt[p.PID] = now
-				e.record(journal.Entry{
-					Kind:   "storm_throttle",
-					Action: "suppress_spawn_storm",
-					Reason: reason,
-					Targets: []journal.Target{{
-						PID:          p.PID,
-						Name:         p.Name,
-						WorkingSetMB: float64(p.WorkingSet) / (1 << 20),
-					}},
-				})
+			freshCycle = e.recordStormSuppressionCycle(p, reason, now)
+		}
+		return changed, freshCycle
+	}
+	e.softMu.Unlock()
+	e.qosDenied[p.PID] = true
+	return false, false
+}
+
+func (e *Engine) recordStormSuppressionCycle(p proc.Info, reason string, now time.Time) bool {
+	if e.stormLogAt == nil {
+		e.stormLogAt = map[string]time.Time{}
+	}
+	if len(e.stormLogAt) > 64 {
+		for k, ts := range e.stormLogAt {
+			if now.Sub(ts) > time.Hour {
+				delete(e.stormLogAt, k)
 			}
 		}
-		return changed
 	}
-	e.qosDenied[p.PID] = true
-	return false
+	nameKey := strings.ToLower(strings.TrimSpace(p.Name))
+	if nameKey == "" {
+		nameKey = fmt.Sprintf("pid:%d", p.PID)
+	}
+	if lastLog, seen := e.stormLogAt[nameKey]; seen && now.Sub(lastLog) < 15*time.Minute {
+		return false
+	}
+	e.stormLogAt[nameKey] = now
+	e.record(journal.Entry{
+		Kind:   "storm_throttle",
+		Action: "suppress_spawn_storm",
+		Reason: reason,
+		Targets: []journal.Target{{
+			PID:          p.PID,
+			Name:         p.Name,
+			WorkingSetMB: float64(p.WorkingSet) / (1 << 20),
+		}},
+	})
+	return true
 }
 
 func isKnownStormHost(name string) bool {
@@ -444,7 +486,7 @@ func (e *Engine) AddSuppressedSpawner(name string) bool {
 			family := proc.FamilyPIDs(procs, proc.ForegroundPID())
 			for _, p := range procs {
 				if strings.EqualFold(p.Name, clean) {
-					e.applyStormThrottle(p, family, fmt.Sprintf("手动将 %s(%d) 加入长期压制名单", p.Name, p.PID), now)
+					_, _ = e.applyStormThrottle(p, family, fmt.Sprintf("手动将 %s(%d) 加入长期压制名单", p.Name, p.PID), now)
 				}
 			}
 		}
@@ -474,6 +516,7 @@ func (e *Engine) RemoveSuppressedSpawner(name string) bool {
 	e.cfg.SuppressedSpawners = next
 	_ = config.Save(e.cfg)
 	restores := 0
+	e.softMu.Lock()
 	for pid, st := range e.softState {
 		if st.StormThrottled && strings.EqualFold(st.Name, clean) {
 			restoreProcessControls(pid, st)
@@ -481,6 +524,7 @@ func (e *Engine) RemoveSuppressedSpawner(name string) bool {
 			restores++
 		}
 	}
+	e.softMu.Unlock()
 	if e.lg != nil && restores > 0 {
 		e.lg.RecordSoft(0, restores)
 	}
