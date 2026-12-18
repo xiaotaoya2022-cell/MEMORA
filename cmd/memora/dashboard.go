@@ -141,6 +141,8 @@ type dashboardState struct {
 	BaselineComparison  baselineComparisonDTO       `json:"baseline_comparison"`
 	History             []historyPoint              `json:"history"`
 	RunningProcessNames []string                    `json:"running_process_names,omitempty"`
+	StartupEnabled      bool                        `json:"startup_enabled"`
+	StartupMode         string                      `json:"startup_mode,omitempty"`
 }
 
 type toggleRequest struct {
@@ -174,8 +176,11 @@ type dashboardServer struct {
 	recentJ        []journal.Entry
 	culprits       []bloatCulpritDTO
 	lastCulpritsAt time.Time
-	lastClientAt   time.Time
-	history        []historyPoint
+	lastClientAt     time.Time
+	history          []historyPoint
+	startupEnabled   bool
+	startupMode      string
+	lastStartupCheck time.Time
 
 	optMu          sync.Mutex
 	optInFlight    bool
@@ -386,7 +391,25 @@ func (d *dashboardServer) appendHistoryLocked(a engine.Assessment, bd engine.Mem
 	}
 }
 
+func (d *dashboardServer) getStartupStatusCached() (bool, string) {
+	d.mu.RLock()
+	fresh := !d.lastStartupCheck.IsZero() && time.Since(d.lastStartupCheck) < 60*time.Second
+	en, md := d.startupEnabled, d.startupMode
+	d.mu.RUnlock()
+	if fresh {
+		return en, md
+	}
+	st := queryStartupStatus()
+	d.mu.Lock()
+	d.startupEnabled = st.Enabled
+	d.startupMode = st.Mode
+	d.lastStartupCheck = time.Now()
+	d.mu.Unlock()
+	return st.Enabled, st.Mode
+}
+
 func (d *dashboardServer) snapshotState() dashboardState {
+	startupOn, startupMode := d.getStartupStatusCached()
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 
@@ -462,6 +485,8 @@ func (d *dashboardServer) snapshotState() dashboardState {
 		BaselineComparison:  baseCmp,
 		History:             histCopy,
 		RunningProcessNames: uniqueRunningProcessNames(d.lastProcs, 200),
+		StartupEnabled:      startupOn,
+		StartupMode:         startupMode,
 	}
 }
 
@@ -724,6 +749,21 @@ func (d *dashboardServer) handleToggle(w http.ResponseWriter, r *http.Request) {
 	var req toggleRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	if req.Key == "startup" {
+		st, err := setStartupEnabled(req.Enabled)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		d.mu.Lock()
+		d.startupEnabled = st.Enabled
+		d.startupMode = st.Mode
+		d.lastStartupCheck = time.Now()
+		d.mu.Unlock()
+		writeJSON(w, http.StatusOK, d.snapshotState())
 		return
 	}
 

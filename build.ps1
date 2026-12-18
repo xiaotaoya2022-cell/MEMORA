@@ -18,7 +18,7 @@ if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Push-Location $root
 try {
-    go build -trimpath -o $Output ./cmd/memora
+    go build -trimpath -ldflags "-s -w -H=windowsgui" -o $Output ./cmd/memora
     if ($LASTEXITCODE -ne 0) { throw "go build failed" }
     $signScript = Join-Path $root "packaging\windows\sign-authenticode.ps1"
     $fullOut = Join-Path $root $Output

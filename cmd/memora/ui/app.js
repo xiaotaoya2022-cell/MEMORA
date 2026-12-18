@@ -755,6 +755,9 @@ const SVG = {
       document.getElementById("sw-full").checked = !!thr.quiet_on_fullscreen;
       const edgeOn = act.edge_horizon !== false;
       document.getElementById("sw-edge").checked = edgeOn;
+      const startupOn = !!s.startup_enabled;
+      const swStartup = document.getElementById("sw-startup");
+      if (swStartup) swStartup.checked = startupOn;
 
       document.getElementById("dot-smart").classList.toggle("off", !isGuard || !act.smart_memory_schedule);
       document.getElementById("dot-eco").classList.toggle("off", !isGuard || !act.eco_qos_background);
@@ -762,6 +765,8 @@ const SVG = {
       document.getElementById("dot-standby").classList.toggle("off", !isGuard || !act.purge_standby);
       document.getElementById("dot-full").classList.toggle("off", !thr.quiet_on_fullscreen);
       document.getElementById("dot-edge").classList.toggle("off", !edgeOn);
+      const dotStartup = document.getElementById("dot-startup");
+      if (dotStartup) dotStartup.classList.toggle("off", !startupOn);
 
       const ew = cfg.edge_widget || {};
       const sideLabel = ew.side === "right" ? t("pill_edge_right") : t("pill_edge_left");
@@ -830,6 +835,30 @@ const SVG = {
           ? (isEn ? "Edge Horizon enabled (detected fullscreen foreground, automatically hidden)" : "贴边真相光尺已开启（检测到全屏独占前景，当前自动静音隐身）")
           : (isEn ? ("Edge Horizon active (" + sideLabel + " · height " + hlNum(Math.round((ew.y_percent || 0.22) * 100) + "%", "hl-blue", "edge-y") + "); hover to expand CPU/GPU temp & deep relief circle; drag freely to dock")
                   : ("贴边真相光尺运行中（" + sideLabel + " · 高度 " + hlNum(Math.round((ew.y_percent || 0.22) * 100) + "%", "hl-blue", "edge-y") + "）；悬停展开 CPU/GPU 温度与深释圆环，支持全屏自由拖拽与松手自动贴边"))));
+
+      const startupPill = document.getElementById("pill-startup-mode");
+      if (startupPill) {
+        if (startupOn) {
+          startupPill.style.display = "inline-block";
+          if (s.startup_mode === "task_admin") {
+            startupPill.className = "pill pill-green";
+            startupPill.textContent = isEn ? "Elevated · No UAC" : "管理员免 UAC";
+          } else {
+            startupPill.className = "pill pill-blue";
+            startupPill.textContent = isEn ? "User Run" : "注册表自启";
+          }
+        } else {
+          startupPill.style.display = "none";
+        }
+      }
+      const descStartup = document.getElementById("desc-startup");
+      if (descStartup) {
+        setTweenHTML("desc-startup", startupOn
+          ? (s.startup_mode === "task_admin"
+            ? (isEn ? "Enabled via elevated Scheduled Task: launches silently to system tray at Windows logon with zero UAC prompt or console flash." : "已开启（管理员计划任务）：登录 Windows 时免 UAC 静默进入系统托盘，零终端弹窗。")
+            : (isEn ? "Enabled via User Run key: launches silently to system tray at Windows logon with zero console flash." : "已开启（当前用户注册表）：登录 Windows 时静默进入系统托盘，零终端弹窗。"))
+          : (isEn ? "Disabled: MEMORA will not start automatically when Windows boots." : "已关闭：开机时不会自动启动 MEMORA（已清理系统自启项）。"));
+      }
 
       // Tab 2: Truth cards, storm chips, spawner table
       const alertCount = renderDiagCards(deep, bd, a, s.is_admin, s.leak_forecast || {});
@@ -1478,12 +1507,21 @@ const SVG = {
     }
 
     async function toggleOpt(key, enabled) {
+      const isEn = currentLang === "en-US";
       try {
         const s = await api("/api/toggle", "POST", { key, enabled });
         renderState(s);
-        showToast(enabled ? "已开启设置并实时生效" : "已关闭设置（已恢复对应受管进程默认状态）");
+        if (key === "startup") {
+          showToast(enabled
+            ? (isEn ? "Launch at startup enabled (silent tray mode)" : "已开启开机自启动（下次开机静默进入系统托盘）")
+            : (isEn ? "Launch at startup disabled (all startup entries removed)" : "已关闭开机自启动（已清除所有开机自启项）"));
+        } else {
+          showToast(enabled
+            ? (isEn ? "Setting enabled and applied immediately" : "已开启设置并实时生效")
+            : (isEn ? "Setting disabled (restored OS defaults for affected processes)" : "已关闭设置（已恢复对应受管进程默认状态）"));
+        }
       } catch (e) {
-        showToast("更新失败: " + e.message);
+        showToast((isEn ? "Update failed: " : "更新失败: ") + e.message);
         refreshState();
       }
     }

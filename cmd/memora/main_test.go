@@ -317,4 +317,11 @@ func TestFiniteFloatAndWriteJSONSafety(t *testing.T) {
 		t.Fatalf("expected non-empty embedded UI assets (html=%d css=%d i18n=%d app=%d)",
 			len(dashboardHTML), len(embeddedUIStylesCSS), len(embeddedUII18NJS), len(embeddedUIAppJS))
 	}
+
+	if isStartupApprovedDisabled([]byte{0x02, 0, 0, 0}) {
+		t.Fatalf("expected StartupApproved 0x02 to be enabled")
+	}
+	if !isStartupApprovedDisabled([]byte{0x03, 0, 0, 0}) {
+		t.Fatalf("expected StartupApproved 0x03 to be disabled")
+	}
 }

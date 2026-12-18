@@ -55,7 +55,7 @@ try {
     $env:CGO_ENABLED = "0"
     $binExe = Join-Path $root "bin\memora.exe"
     if (-not $SkipBuild) {
-        go build -trimpath -o $binExe ./cmd/memora
+        go build -trimpath -ldflags "-s -w -H=windowsgui" -o $binExe ./cmd/memora
         if ($LASTEXITCODE -ne 0) { throw "go build failed" }
     } elseif (-not (Test-Path $binExe)) {
         throw "SkipBuild set but $binExe does not exist"

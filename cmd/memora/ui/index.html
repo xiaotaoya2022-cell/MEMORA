@@ -306,6 +306,18 @@
                   </div>
                   <label class="toggle"><input type="checkbox" id="sw-edge" onchange="toggleOpt('edge_horizon', this.checked)" /><span class="slider"></span></label>
                 </div>
+
+                <div class="switch-row">
+                  <div>
+                    <div class="switch-title">
+                      <span class="live-dot" id="dot-startup"></span>
+                      <span id="sw-startup-lbl">开机自启动</span>
+                      <span class="pill pill-green" id="pill-startup-mode" style="padding:1px 7px;font-size:11px;display:none">管理员免 UAC</span>
+                    </div>
+                    <div class="switch-desc" id="desc-startup">开启后登录 Windows 时静默启动系统托盘守护（无终端弹窗）；关闭后将清除所有开机自启项。</div>
+                  </div>
+                  <label class="toggle"><input type="checkbox" id="sw-startup" onchange="toggleOpt('startup', this.checked)" /><span class="slider"></span></label>
+                </div>
               </div>
             </div>
 

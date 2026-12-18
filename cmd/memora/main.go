@@ -36,12 +36,17 @@ func main() {
 	switch os.Args[1] {
 	case "ui", "dashboard":
 		cmdTray(append([]string{"--hidden", "--open-ui"}, os.Args[2:]...))
+		return
+	case "tray":
+		cmdTray(os.Args[2:])
+		return
+	}
+	winmem.AttachParentConsole()
+	switch os.Args[1] {
 	case "status":
 		cmdStatus(os.Args[2:])
 	case "watch":
 		cmdWatch(os.Args[2:])
-	case "tray":
-		cmdTray(os.Args[2:])
 	case "doctor":
 		cmdDoctor(os.Args[2:])
 	case "trace":
@@ -1025,39 +1030,25 @@ func cmdStartup(args []string) {
 	switch args[0] {
 	case "enable":
 		fs := flag.NewFlagSet("startup-enable", flag.ExitOnError)
-		withTray := fs.Bool("tray", false, "以轻量系统托盘方式开机启动")
+		_ = fs.Bool("tray", true, "以轻量系统托盘方式开机启动")
 		_ = fs.Parse(args[1:])
-		exe, err := os.Executable()
+		st, err := setStartupEnabled(true)
 		if err != nil {
 			fail("%v", err)
 		}
-		modeArgs := "watch --quiet --hidden"
-		if *withTray {
-			modeArgs = "tray --hidden"
-		}
-		value := fmt.Sprintf(`"%s" %s`, exe, modeArgs)
-		if err := runReg("add", runKey, "/v", "MEMORA", "/t", "REG_SZ", "/d", value, "/f"); err != nil {
-			fail("%v", err)
-		}
-		fmt.Printf("已设置开机启动: %s\n", value)
+		fmt.Printf("已设置开机启动 (%s): %s\n", st.Mode, st.Command)
 	case "disable":
-		if err := runReg("delete", runKey, "/v", "MEMORA", "/f"); err != nil {
+		if _, err := setStartupEnabled(false); err != nil {
 			fail("%v", err)
 		}
-		fmt.Println("已取消开机启动。")
+		fmt.Println("已取消开机启动（已清理注册表与计划任务自启项）。")
 	case "status":
-		out, err := exec.Command("reg", "query", runKey, "/v", "MEMORA").CombinedOutput()
-		if err != nil {
+		st := queryStartupStatus()
+		if !st.Enabled {
 			fmt.Println("当前未设置开机启动。")
 			return
 		}
-		for _, line := range strings.Split(string(out), "\n") {
-			if i := strings.Index(line, "REG_SZ"); i >= 0 {
-				fmt.Printf("已设置开机启动: %s\n", strings.TrimSpace(line[i+len("REG_SZ"):]))
-				return
-			}
-		}
-		fmt.Println(strings.TrimSpace(string(out)))
+		fmt.Printf("已设置开机启动 (%s): %s\n", st.Mode, st.Command)
 	default:
 		fmt.Println("用法: memora startup enable|disable|status")
 	}

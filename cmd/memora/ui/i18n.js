@@ -72,6 +72,7 @@ const I18N = {
         sw_standby_title: "待机缓存与修改页智能清洗",
         sw_full_title: "全屏游戏 / 创作自动静音护航",
         sw_edge_title: "贴边真相光尺 (Edge Horizon)",
+        sw_startup_title: "开机自启动",
         pill_autolearn_on: "自动名单学习中",
         pill_autolearn_off: "手动名单模式",
         pill_edge_hidden: "已隐藏",
@@ -221,6 +222,7 @@ const I18N = {
         sw_standby_title: "Standby Cache & Modified Page Flush",
         sw_full_title: "Fullscreen Game / Work Quiet Escort",
         sw_edge_title: "Edge Horizon (Docked Light Ruler)",
+        sw_startup_title: "Launch at Startup",
         pill_autolearn_on: "Auto-Learning Storm List",
         pill_autolearn_off: "Manual List Mode",
         pill_edge_hidden: "Hidden",
@@ -381,6 +383,7 @@ const I18N = {
       setTxt("sw-standby-lbl", t("sw_standby_title"));
       setTxt("sw-full-lbl", t("sw_full_title"));
       setTxt("sw-edge-lbl", t("sw_edge_title"));
+      setTxt("sw-startup-lbl", t("sw_startup_title"));
       setHTML("baseline-explain-content", t("baseline_explain"));
 
       setTxt("truth-storm-title-text", t("truth_storm_title"));
