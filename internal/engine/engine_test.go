@@ -845,3 +845,26 @@ func TestStormLogDedupByProcessName(t *testing.T) {
 		t.Fatalf("expected 2 deduplicated storm journal entries, got %d", len(entries))
 	}
 }
+
+func TestAltTabAndHookProcessesProtected(t *testing.T) {
+	essential := []string{
+		"ShellHost.exe",
+		"sihost.exe",
+		"ApplicationFrameHost.exe",
+		"GameViewer.exe",
+		"FnHotkeyUtility.exe",
+		"FnHotkeyCapsLKNumLK.exe",
+		"TabTip.exe",
+	}
+	for _, name := range essential {
+		if !isEssentialInteractive(name) {
+			t.Fatalf("expected %s to be protected by isEssentialInteractive", name)
+		}
+		if !isAFKNeverSuspend(name) {
+			t.Fatalf("expected %s to be blocked by isAFKNeverSuspend", name)
+		}
+		if !config.IsDisallowedStormTarget(name) {
+			t.Fatalf("expected %s to be blocked by IsDisallowedStormTarget", name)
+		}
+	}
+}

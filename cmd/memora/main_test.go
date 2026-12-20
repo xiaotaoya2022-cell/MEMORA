@@ -72,13 +72,24 @@ func TestFormatLedgerTextAndNotifyStructSize(t *testing.T) {
 		TotalReclaimedMB:  700,
 		OrphansDetected:   4,
 		DailyBaselines: []ledger.DailyBaseline{
+			{Date: "2026-11-11", MinInUseMB: 10240, MinPrivateMB: 6144},
+			{Date: "2026-11-12", MinInUseMB: 10240, MinPrivateMB: 6144},
 			{Date: "2026-11-13", MinInUseMB: 10240, MinPrivateMB: 6144},
+			{Date: "2026-11-14", MinInUseMB: 10240, MinPrivateMB: 6144},
+			{Date: "2026-11-15", MinInUseMB: 10240, MinPrivateMB: 6144},
+			{Date: "2026-11-16", MinInUseMB: 10240, MinPrivateMB: 6144},
+			{Date: "2026-11-17", MinInUseMB: 10240, MinPrivateMB: 6144},
+			{Date: "2026-11-18", MinInUseMB: 10240, MinPrivateMB: 6144},
+			{Date: "2026-11-19", MinInUseMB: 10240, MinPrivateMB: 6144},
 		},
 	})
-	for _, want := range []string{"10.0 小时", "98.0%", "全屏静音", "12 次", "4 个", "2026-11-13"} {
+	for _, want := range []string{"10.0 小时", "98.0%", "全屏静音", "12 次", "4 个", "2026-11-11", "2026-11-19"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("expected %q in ledger text, got:\n%s", want, text)
 		}
+	}
+	if strings.Index(text, "2026-11-19") > strings.Index(text, "2026-11-11") {
+		t.Fatalf("expected baselines ordered newest first, got:\n%s", text)
 	}
 }
 

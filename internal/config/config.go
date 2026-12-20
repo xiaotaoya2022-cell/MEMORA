@@ -274,6 +274,19 @@ func IsDisallowedStormTarget(name string) bool {
 	if strings.Contains(low, "setup") || strings.Contains(low, "install") || strings.Contains(low, "unins") {
 		return true
 	}
+	if strings.HasPrefix(low, "fnhotkey") ||
+		strings.HasPrefix(low, "gameviewer") ||
+		strings.HasPrefix(low, "mumuremote") ||
+		strings.HasPrefix(low, "todesk") ||
+		strings.HasPrefix(low, "sunlogin") ||
+		strings.HasPrefix(low, "parsec") ||
+		strings.HasPrefix(low, "rustdesk") ||
+		strings.HasPrefix(low, "anydesk") ||
+		strings.HasPrefix(low, "teamviewer") ||
+		strings.HasPrefix(low, "powertoys.") ||
+		strings.HasPrefix(low, "quicklook.") {
+		return true
+	}
 	switch low {
 	case "system", "registry", "memory compression", "secure system",
 		"vmmem", "vmmem.exe", "vmmemwsl", "vmmemwsl.exe", "vmcompute.exe", "vmwp.exe",
@@ -282,6 +295,10 @@ func IsDisallowedStormTarget(name string) bool {
 		"services.exe", "lsass.exe", "svchost.exe", "dwm.exe",
 		"explorer.exe", "audiodg.exe", "msmpeng.exe", "securityhealthservice.exe",
 		"nissrv.exe", "memora.exe", "hipsdaemon.exe",
+		"shellhost.exe", "shellexperiencehost.exe", "startmenuexperiencehost.exe",
+		"sihost.exe", "applicationframehost.exe", "runtimebroker.exe", "dataexchangehost.exe",
+		"searchhost.exe", "taskhostw.exe", "dllhost.exe", "tabtip.exe", "textinputhost.exe",
+		"ctfmon.exe", "lockapp.exe", "logonui.exe", "widgets.exe", "widgetservice.exe", "systemsettings.exe",
 		"msedge.exe", "msedgewebview2.exe", "chrome.exe", "chrome-headless-shell.exe", "firefox.exe", "electron.exe",
 		"zcode.exe", "antigravity.exe", "code.exe", "devenv.exe", "omnicode.exe",
 		"language_server.exe", "language_server_windows_x64.exe",

@@ -1479,13 +1479,13 @@ const SVG = {
         }
       }
       if (!list || list.length === 0) {
-        tb.innerHTML = '<tr><td colspan="5" style="color:var(--muted)">' + (isEn ? "No multi-day records available yet" : "暂无跨天记录") + '</td></tr>';
+        setHTMLIfChanged(tb, '<tr><td colspan="5" style="color:var(--muted)">' + (isEn ? "No multi-day records available yet" : "暂无跨天记录") + '</td></tr>');
         return;
       }
-      const recent7 = list.slice(-7);
-      tb.innerHTML = recent7.map(b =>
+      const allDesc = list.slice().sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+      setHTMLIfChanged(tb, allDesc.map(b =>
         '<tr class="hover-row"><td><b>' + esc(b.date) + '</b></td><td class="num">' + fmtMB(b.min_in_use_mb) + '</td><td class="num">' + fmtMB(b.min_private_mb) + '</td><td class="num">' + fmtMB(b.vid_mb) + '</td><td class="num">' + (b.process_objects || 0) + '</td></tr>'
-      ).join("");
+      ).join(""));
     }
 
     function renderBloatCulprits(list) {

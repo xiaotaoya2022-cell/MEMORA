@@ -141,7 +141,7 @@ func TestProcessETWTracerLifecycle(t *testing.T) {
 }
 
 func TestForegroundHookStartStop(t *testing.T) {
-	hk := StartForegroundHook(func(pid uint32) {})
+	hk := StartForegroundHook(func(pid uint32) {}, func() {})
 	if hk == nil {
 		t.Skip("SetWinEventHook unavailable in current desktop session")
 	}

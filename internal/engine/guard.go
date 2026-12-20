@@ -217,6 +217,51 @@ func (e *Engine) OnForegroundChanged(fgPID uint32) {
 	}
 }
 
+// OnAltTabSwitchStart is invoked ~1ms after Windows fires EVENT_SYSTEM_SWITCHSTART
+// (the moment the user presses Alt+Tab). It immediately restores all non-storm-throttled
+// processes that own a visible desktop window (and their direct children) so switching
+// via Alt+Tab never stalls waiting on Low/VeryLow page faults or SoftWSCap.
+func (e *Engine) OnAltTabSwitchStart() {
+	e.softMu.Lock()
+	if len(e.softState) == 0 {
+		e.softMu.Unlock()
+		return
+	}
+	e.softMu.Unlock()
+
+	visibleWin := proc.VisibleWindowPIDs()
+	if len(visibleWin) == 0 {
+		return
+	}
+
+	type restoreItem struct {
+		pid uint32
+		st  softControl
+	}
+	var toRestore []restoreItem
+	e.softMu.Lock()
+	for pid, st := range e.softState {
+		if st.StormThrottled {
+			continue
+		}
+		if visibleWin[pid] || (st.ParentPID != 0 && visibleWin[st.ParentPID]) {
+			toRestore = append(toRestore, restoreItem{pid: pid, st: st})
+			delete(e.softState, pid)
+		}
+	}
+	e.softMu.Unlock()
+
+	if len(toRestore) == 0 {
+		return
+	}
+	for _, item := range toRestore {
+		restoreProcessControls(item.pid, item.st)
+	}
+	if e.lg != nil {
+		e.lg.RecordSoft(0, len(toRestore))
+	}
+}
+
 func (e *Engine) restoreEligibleQoS(procs []proc.Info, family map[uint32]bool, spawnRate float64) {
 	alive := make(map[uint32]proc.Info, len(procs))
 	familyNames := make(map[string]bool)
@@ -255,9 +300,9 @@ func (e *Engine) restoreEligibleQoS(procs []proc.Info, family map[uint32]bool, s
 		// entering foreground family, or explicitly whitelisted / protected.
 		var shouldRestore bool
 		if st.StormThrottled {
-			shouldRestore = family[pid] || familyNames[strings.ToLower(p.Name)] || e.isProtected(p.Name) || e.isStormProtected(p.Name)
+			shouldRestore = family[pid] || familyNames[strings.ToLower(p.Name)] || proc.IsShellOrSystemHost(p.Name) || e.isProtected(p.Name) || e.isStormProtected(p.Name)
 		} else {
-			shouldRestore = family[pid] || sameAppAsFG || e.isProtected(p.Name) || activeBurst
+			shouldRestore = family[pid] || sameAppAsFG || proc.IsShellOrSystemHost(p.Name) || e.isProtected(p.Name) || activeBurst
 		}
 		if shouldRestore {
 			toRestore = append(toRestore, restoreItem{pid: pid, st: st})
@@ -371,7 +416,7 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 		if !ok {
 			continue
 		}
-		if e.isProtected(p.Name) {
+		if proc.IsShellOrSystemHost(p.Name) || e.isProtected(p.Name) {
 			restoreProcessControls(pid, st)
 			delete(e.softState, pid)
 			continue
@@ -386,11 +431,11 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 				st.MemoryPriority = proc.MemoryPriorityVeryLow
 			}
 		}
-		// Apply Win32 soft working-set quota ceiling (Flags=0, non-hard) on rebound-prone or
-		// storm-throttled idle background hogs (or heavy >=256 MB hogs under Tier 2+ pressure);
-		// skip SoftWSCap on visible taskbar windows in Tier 1 so restore from taskbar is instant.
-		if wantMem && !st.SoftWSCapped && (e.isReboundProne(p.Name) || st.StormThrottled) &&
-			(tier >= 2 || (!visibleWin[pid] && p.WorkingSet >= 256<<20)) && p.WorkingSet >= 64<<20 {
+		// Apply Win32 soft working-set quota ceiling (Flags=0, non-hard) strictly on headless
+		// rebound-prone or storm-throttled background hogs; never cap visible desktop windows
+		// so Alt+Tab and taskbar restores are always instantaneous.
+		if wantMem && !st.SoftWSCapped && !visibleWin[pid] && (e.isReboundProne(p.Name) || st.StormThrottled) &&
+			(tier >= 2 || p.WorkingSet >= 256<<20) && p.WorkingSet >= 64<<20 {
 			capBytes := p.WorkingSet / 2
 			if capBytes < 48<<20 {
 				capBytes = 48 << 20
@@ -444,7 +489,7 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 		if targetPID != 0 && p.PID != targetPID {
 			continue
 		}
-		if p.SessionID == 0 || p.PID == selfPID || selfFamily[p.PID] || family[p.PID] || familyNames[strings.ToLower(p.Name)] || e.isProtected(p.Name) || e.qosDenied[p.PID] {
+		if p.SessionID == 0 || p.PID == selfPID || selfFamily[p.PID] || family[p.PID] || familyNames[strings.ToLower(p.Name)] || proc.IsShellOrSystemHost(p.Name) || e.isProtected(p.Name) || e.qosDenied[p.PID] {
 			continue
 		}
 		if p.WorkingSet < softQoSMinBytes && p.Private < softQoSMinBytes {

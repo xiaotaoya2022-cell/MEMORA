@@ -977,12 +977,9 @@ func formatLedgerText(d ledger.Data) string {
 		fmt.Fprintf(&b, "内核暗伤   累计预警 %d 次（最近: %s）\n", d.KernelLeakObservations, d.LastKernelLeakDesc)
 	}
 	if len(d.DailyBaselines) > 0 {
-		fmt.Fprintf(&b, "\n近期每日最低空载水位（越接近说明长期使用后越能回到空载）\n")
-		start := len(d.DailyBaselines) - 7
-		if start < 0 {
-			start = 0
-		}
-		for _, day := range d.DailyBaselines[start:] {
+		fmt.Fprintf(&b, "\n全周期每日最低空载水位（按时间倒序，今日在最前）\n")
+		for i := len(d.DailyBaselines) - 1; i >= 0; i-- {
+			day := d.DailyBaselines[i]
 			extra := ""
 			if day.VidMB >= 100 {
 				extra += fmt.Sprintf("  Vid %.1f GB", day.VidMB/1024)

@@ -181,8 +181,8 @@ func (l *Ledger) RecordSample(now time.Time, step time.Duration, restrained bool
 			MinInUseMB:   inUseMB,
 			MinPrivateMB: privMB,
 		})
-		if len(l.data.DailyBaselines) > 30 {
-			l.data.DailyBaselines = l.data.DailyBaselines[len(l.data.DailyBaselines)-30:]
+		if len(l.data.DailyBaselines) > 3650 {
+			l.data.DailyBaselines = l.data.DailyBaselines[len(l.data.DailyBaselines)-3650:]
 		}
 	} else {
 		cur := &l.data.DailyBaselines[n-1]

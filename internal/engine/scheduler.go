@@ -402,7 +402,7 @@ func (e *Engine) trimCandidates(
 		if targetPID != 0 && p.PID != targetPID {
 			continue
 		}
-		if p.PID == self || selfFamily[p.PID] || p.PID <= 4 || family[p.PID] || e.isProtected(p.Name) {
+		if p.PID == self || selfFamily[p.PID] || p.PID <= 4 || family[p.PID] || proc.IsShellOrSystemHost(p.Name) || e.isProtected(p.Name) {
 			continue
 		}
 		if p.SessionID == 0 {
@@ -509,7 +509,7 @@ func (e *Engine) OptimizeWithMode(extreme bool) (OptimizeResult, error) {
 				continue
 			}
 		} else {
-			if family[p.PID] || familyNames[lowerName] || e.isProtected(p.Name) || e.lastCPUPct[p.PID] >= 2.0 {
+			if family[p.PID] || familyNames[lowerName] || proc.IsShellOrSystemHost(p.Name) || e.isProtected(p.Name) || e.lastCPUPct[p.PID] >= 2.0 {
 				continue
 			}
 		}

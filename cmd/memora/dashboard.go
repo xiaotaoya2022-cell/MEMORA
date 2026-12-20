@@ -431,9 +431,6 @@ func (d *dashboardServer) snapshotState() dashboardState {
 	var baseCmp baselineComparisonDTO
 	if len(lData.DailyBaselines) > 0 {
 		win := lData.DailyBaselines
-		if len(win) > 7 {
-			win = win[len(win)-7:]
-		}
 		first := win[0]
 		latest := win[len(win)-1]
 		firstVal := first.MinInUseMB

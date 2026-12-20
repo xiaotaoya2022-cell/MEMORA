@@ -540,7 +540,7 @@ func (e *Engine) SuppressedSpawners() []string {
 
 func isAFKNeverSuspend(name string) bool {
 	low := strings.ToLower(strings.TrimSpace(name))
-	if isProtectedCoreSession0(low) || proc.IsShellOrSystemHost(low) {
+	if isEssentialInteractive(low) || isProtectedCoreSession0(low) || proc.IsShellOrSystemHost(low) {
 		return true
 	}
 	switch low {
@@ -561,8 +561,7 @@ func isAFKNeverSuspend(name string) bool {
 
 func isAFKBackgroundPollSpawner(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "language_server.exe", "cockpit-tools.exe", "esurfingsvr.exe",
-		"wetype_update.exe", "nexus.exe", "ocr.exe", "doubaowork.exe":
+	case "language_server.exe", "cockpit-tools.exe", "wetype_update.exe", "ocr.exe":
 		return true
 	default:
 		return false
@@ -606,6 +605,20 @@ func (e *Engine) stepAFKSpawnFreeze(s Sample, a *Assessment, family map[uint32]b
 			}
 		}
 		if inFG && idleDur < 35*time.Second {
+			_ = proc.ResumeProcess(pid)
+			delete(e.afkFrozenPIDs, pid)
+			delete(e.afkParentPIDs, pid)
+			continue
+		}
+		if p.SessionID == 0 || e.isProtected(p.Name) || isAFKNeverSuspend(p.Name) {
+			_ = proc.ResumeProcess(pid)
+			delete(e.afkFrozenPIDs, pid)
+			delete(e.afkParentPIDs, pid)
+			continue
+		}
+		// While user is active (!isDeepAFK), never keep arbitrary processes suspended;
+		// only retain verified headless pollers or explicitly configured storm hosts.
+		if !isDeepAFK && !isAFKBackgroundPollSpawner(p.Name) && !e.isUserSuppressedSpawner(p.Name) && !isKnownStormHost(p.Name) {
 			_ = proc.ResumeProcess(pid)
 			delete(e.afkFrozenPIDs, pid)
 			delete(e.afkParentPIDs, pid)
@@ -661,22 +674,6 @@ func (e *Engine) stepAFKSpawnFreeze(s Sample, a *Assessment, family map[uint32]b
 	}
 	candidatePIDs := make(map[uint32]string)
 
-	if isDeepAFK {
-		for _, sp := range a.TopSpawners {
-			if sp.ChildCount >= 3 {
-				if p, ok := alive[sp.PID]; ok {
-					candidatePIDs[p.PID] = p.Name
-				}
-			}
-		}
-		for _, bs := range a.BurstSpawners {
-			if bs.EstRatePerHour >= 120 {
-				if p, ok := alive[bs.ParentPID]; ok {
-					candidatePIDs[p.PID] = p.Name
-				}
-			}
-		}
-	}
 	for _, p := range s.Procs {
 		if e.isUserSuppressedSpawner(p.Name) || isKnownStormHost(p.Name) {
 			candidatePIDs[p.PID] = p.Name
@@ -700,7 +697,7 @@ func (e *Engine) stepAFKSpawnFreeze(s Sample, a *Assessment, family map[uint32]b
 			continue
 		}
 		p, ok := alive[pid]
-		if !ok {
+		if !ok || p.SessionID == 0 {
 			continue
 		}
 		// Never suspend any process that itself owns a visible/taskbar window or shares an image

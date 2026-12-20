@@ -61,13 +61,23 @@ func (e *Engine) AddWhitelistDetailed(name string) WhitelistAddResult {
 		_ = config.Save(e.cfg)
 	}
 
-	restores := 0
+	type restoreItem struct {
+		pid uint32
+		st  softControl
+	}
+	var toRestore []restoreItem
+	e.softMu.Lock()
 	for pid, st := range e.softState {
 		if matchesProcessRule(st.Name, clean) {
-			restoreProcessControls(pid, st)
+			toRestore = append(toRestore, restoreItem{pid: pid, st: st})
 			delete(e.softState, pid)
-			restores++
 		}
+	}
+	e.softMu.Unlock()
+	restores := 0
+	for _, item := range toRestore {
+		restoreProcessControls(item.pid, item.st)
+		restores++
 	}
 	e.afkMu.Lock()
 	for pid, frozenName := range e.afkFrozenPIDs {

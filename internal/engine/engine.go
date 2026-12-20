@@ -243,11 +243,11 @@ func (e *Engine) StartETW() bool {
 	return e.etw.Active()
 }
 
-// StartForegroundHook installs the event-driven Win32 EVENT_SYSTEM_FOREGROUND hook
-// so background QoS / MemoryPriority / SoftWSCap controls restore in ~1ms on window focus.
+// StartForegroundHook installs the event-driven Win32 EVENT_SYSTEM_FOREGROUND and
+// EVENT_SYSTEM_SWITCHSTART hooks so Alt+Tab and window focus changes restore QoS in ~1ms.
 func (e *Engine) StartForegroundHook() bool {
 	if e.fgHook == nil {
-		e.fgHook = proc.StartForegroundHook(e.OnForegroundChanged)
+		e.fgHook = proc.StartForegroundHook(e.OnForegroundChanged, e.OnAltTabSwitchStart)
 	}
 	return e.fgHook != nil
 }
@@ -878,16 +878,29 @@ func isEssentialInteractive(name string) bool {
 	low := strings.ToLower(strings.TrimSpace(name))
 	if strings.HasPrefix(low, "quicklook.") ||
 		strings.HasPrefix(low, "powertoys.") ||
-		strings.HasPrefix(low, "microsoft.cmdpal.") {
+		strings.HasPrefix(low, "microsoft.cmdpal.") ||
+		strings.HasPrefix(low, "fnhotkey") ||
+		strings.HasPrefix(low, "gameviewer") ||
+		strings.HasPrefix(low, "mumuremote") ||
+		strings.HasPrefix(low, "todesk") ||
+		strings.HasPrefix(low, "sunlogin") ||
+		strings.HasPrefix(low, "parsec") ||
+		strings.HasPrefix(low, "rustdesk") ||
+		strings.HasPrefix(low, "anydesk") ||
+		strings.HasPrefix(low, "teamviewer") {
 		return true
 	}
 	switch low {
 	case "wetype_server.exe", "wetype_service.exe", "wetype.exe",
-		"ctfmon.exe", "textinputhost.exe", "chstime.exe",
+		"ctfmon.exe", "textinputhost.exe", "chstime.exe", "tabtip.exe",
 		"sogoucloud.exe", "sogouimebroker.exe", "sgtool.exe",
 		"qqpinyin.exe", "baiduime.exe", "weaselserver.exe",
+		"explorer.exe", "dwm.exe", "shellhost.exe", "sihost.exe",
 		"shellexperiencehost.exe", "startmenuexperiencehost.exe",
-		"searchhost.exe", "lockapp.exe",
+		"applicationframehost.exe", "runtimebroker.exe", "dataexchangehost.exe",
+		"searchhost.exe", "searchapp.exe", "searchui.exe",
+		"taskhostw.exe", "dllhost.exe", "lockapp.exe", "logonui.exe",
+		"widgets.exe", "widgetservice.exe", "systemsettings.exe", "fontdrvhost.exe",
 		"quicklook.exe", "powertoys.exe",
 		"ecopaste.exe", "ditto.exe", "copyq.exe",
 		"snipaste.exe", "pixpin.exe", "snippingtool.exe", "sharex.exe", "flameshot.exe",
