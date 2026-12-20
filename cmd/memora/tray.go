@@ -75,8 +75,9 @@ const (
 	idTrayRestore    = 1005
 	idTrayOpenDir    = 1006
 	idTrayExit       = 1007
-	idTrayOptimize   = 1008
-	idTrayToggleEdge = 1009
+	idTrayOptimize      = 1008
+	idTrayToggleEdge    = 1009
+	idTrayPickWhitelist = 1010
 )
 
 //go:embed memora_tray.png
@@ -656,6 +657,14 @@ func cmdTray(args []string) {
 						postMsg(wmRefreshTrayPopup)
 					}
 				}()
+			case idTrayPickWhitelist:
+				dismissModernTrayPopup()
+				if dash != nil {
+					go func() {
+						time.Sleep(120 * time.Millisecond)
+						dash.RunPickerAndOpenConfirm()
+					}()
+				}
 			case idTrayStatus:
 				go showStatusDialog()
 			case idTrayDeepStatus:

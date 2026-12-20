@@ -205,7 +205,7 @@ func (e *Engine) SuppressActiveSpawnersNow() (int, int) {
 			continue
 		}
 		p, ok := aliveMap[pid]
-		if !ok || family[pid] || proc.IsShellOrSystemHost(p.Name) || e.isProtected(p.Name) || e.isStormProtected(p.Name) {
+		if !ok || family[pid] || proc.IsShellOrSystemHost(p.Name) || e.isProtectedProc(p.PID, p.Name) || e.isStormProtected(p.Name) {
 			restoreProcessControls(pid, st)
 			delete(e.softState, pid)
 			restores++
@@ -321,7 +321,7 @@ func (e *Engine) aggregateSpawnersLocked(aliveMap map[uint32]proc.Info, now time
 func (e *Engine) applyStormThrottle(p proc.Info, family map[uint32]bool, reason string, now time.Time) (applied bool, freshCycle bool) {
 	selfPID := uint32(os.Getpid())
 	if p.PID == selfPID || p.PID <= 4 || family[p.PID] ||
-		proc.IsShellOrSystemHost(p.Name) || e.isProtected(p.Name) || e.isStormProtected(p.Name) ||
+		proc.IsShellOrSystemHost(p.Name) || e.isProtectedProc(p.PID, p.Name) || e.isStormProtected(p.Name) ||
 		e.qosDenied[p.PID] {
 		return false, false
 	}
@@ -424,7 +424,7 @@ func (e *Engine) hasProtectedAncestor(pid uint32, byPID map[uint32]proc.Info) bo
 		if !ok {
 			break
 		}
-		if e.isProtected(anc.Name) || e.isStormProtected(anc.Name) {
+		if e.isProtectedProc(anc.PID, anc.Name) || e.isStormProtected(anc.Name) {
 			return true
 		}
 		curPID = anc.PID
@@ -610,7 +610,7 @@ func (e *Engine) stepAFKSpawnFreeze(s Sample, a *Assessment, family map[uint32]b
 			delete(e.afkParentPIDs, pid)
 			continue
 		}
-		if p.SessionID == 0 || e.isProtected(p.Name) || isAFKNeverSuspend(p.Name) {
+		if p.SessionID == 0 || e.isProtectedProc(p.PID, p.Name) || isAFKNeverSuspend(p.Name) {
 			_ = proc.ResumeProcess(pid)
 			delete(e.afkFrozenPIDs, pid)
 			delete(e.afkParentPIDs, pid)
@@ -693,7 +693,7 @@ func (e *Engine) stepAFKSpawnFreeze(s Sample, a *Assessment, family map[uint32]b
 		if _, already := e.afkFrozenPIDs[pid]; already {
 			continue
 		}
-		if e.isProtected(name) || isAFKNeverSuspend(name) {
+		if e.isProtectedProc(pid, name) || isAFKNeverSuspend(name) {
 			continue
 		}
 		p, ok := alive[pid]

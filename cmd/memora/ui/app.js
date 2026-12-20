@@ -898,6 +898,13 @@ const SVG = {
       renderBaselines(lg.daily_baselines || [], s.baseline_comparison || {});
       renderBloatCulprits(s.bloat_culprits || []);
 
+      if (s.pending_pick && s.pending_pick_id && s.pending_pick_id !== lastConsumedPickID) {
+        lastConsumedPickID = s.pending_pick_id;
+        switchTab("managed");
+        openPickModal(s.pending_pick);
+        api("/api/pick-clear", "POST", { id: s.pending_pick_id }).catch(() => {});
+      }
+
       flushNumericTweens();
       syncTabSlider();
     }
@@ -1600,6 +1607,16 @@ const SVG = {
       }
       const running = Array.isArray(runningNames) ? runningNames : [];
       el.innerHTML = list.map(n => {
+        const isDir = String(n).toLowerCase().startsWith("dir:");
+        if (isDir) {
+          const dirPath = String(n).slice(4);
+          const parts = dirPath.split(/[\\/]+/).filter(Boolean);
+          const shortName = parts.length ? parts[parts.length - 1] : dirPath;
+          const label = (isEn ? "Dir: " : "目录: ") + shortName;
+          const tip = (isEn ? "Directory suite rule: " : "目录连坐规则：") + dirPath;
+          return '<span class="wl-chip is-dir" title="' + esc(tip) + '"><span class="wl-dot active"></span>' + esc(label) +
+            '<button title="' + (isEn ? 'Remove from whitelist' : '移出白名单') + '" onclick="removeWhitelistName(\'' + esc(n).replace(/\\/g, "\\\\").replace(/'/g, "\\'") + '\')">×</button></span>';
+        }
         const matchedCount = running.filter(rn => matchesWhitelistRule(rn, n)).length;
         const dotCls = matchedCount > 0 ? "wl-dot active" : "wl-dot";
         const dotTitle = matchedCount > 0
@@ -1608,6 +1625,177 @@ const SVG = {
         return '<span class="wl-chip" title="' + esc(dotTitle) + '"><span class="' + dotCls + '"></span>' + esc(n) +
           '<button title="' + (isEn ? 'Remove from whitelist' : '移出白名单') + '" onclick="removeWhitelistName(\'' + esc(n).replace(/'/g, "\\'") + '\')">×</button></span>';
       }).join("");
+    }
+
+    let lastConsumedPickID = 0;
+    let activePickResult = null;
+    let activePickScope = "family";
+
+    async function startWindowPick() {
+      const btn = document.getElementById("btn-pick-wl");
+      const isEn = currentLang === "en-US";
+      if (btn) btn.disabled = true;
+      try {
+        const data = await api("/api/pick-window", "POST", {});
+        if (data && !data.cancelled && data.result) {
+          openPickModal(data.result);
+        }
+      } catch (e) {
+        showToast((isEn ? "Window pick failed: " : "拾取窗口失败: ") + e.message, 4000);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function openPickModal(res) {
+      activePickResult = res;
+      const isEn = currentLang === "en-US";
+      const modal = document.getElementById("pick-modal");
+      if (!modal) return;
+
+      const banner = document.getElementById("pick-target-banner");
+      let badge = "";
+      if (res.is_system_core) {
+        badge = '<span class="pill pill-amber">' + (isEn ? "System Core" : "系统默认保护") + '</span>';
+      } else if (res.already_whitelisted) {
+        badge = '<span class="pill pill-blue">' + (isEn ? "Whitelisted" : "已在白名单") + '</span>';
+      } else if (res.currently_managed) {
+        badge = '<span class="pill pill-green">' + (isEn ? "Managed" : "当前受管中") + '</span>';
+      } else {
+        badge = '<span class="pill pill-slate">' + (isEn ? "Unprotected" : "未保护") + '</span>';
+      }
+      const subParts = [];
+      if (res.window_title) subParts.push(res.window_title);
+      subParts.push("PID " + res.target_pid);
+      subParts.push(fmtMB(res.target_ws_mb || 0));
+      if (res.root_name && res.root_name.toLowerCase() !== String(res.target_name || "").toLowerCase()) {
+        subParts.push((isEn ? "Root: " : "母进程: ") + res.root_name);
+      }
+      banner.innerHTML =
+        '<img src="' + procIconURL(res.target_pid, res.target_name) + '" alt="" onerror="this.style.visibility=\'hidden\'" />' +
+        '<div class="pick-target-meta">' +
+        '  <div class="pick-target-name">' + esc(res.target_name || ("PID " + res.target_pid)) + '</div>' +
+        '  <div class="pick-target-sub" title="' + esc(res.exe_path || "") + '">' + esc(subParts.join(" · ")) + '</div>' +
+        '</div>' + badge;
+
+      const dirRow = document.getElementById("pick-dir-row");
+      const dirChk = document.getElementById("pick-dir-chk");
+      const dirTitle = document.getElementById("pick-dir-title");
+      if (res.app_dir) {
+        dirRow.style.display = "flex";
+        dirChk.checked = false;
+        dirTitle.textContent = (isEn ? "Also protect install folder: dir:" : "同时连坐安装目录：dir:") + res.app_dir;
+      } else {
+        dirRow.style.display = "none";
+        dirChk.checked = false;
+      }
+
+      const cands = Array.isArray(res.candidates) ? res.candidates : [];
+      setPickScope(cands.length > 1 ? "family" : "single");
+      renderPickCandidates();
+      modal.style.display = "flex";
+    }
+
+    function closePickModal() {
+      const modal = document.getElementById("pick-modal");
+      if (modal) modal.style.display = "none";
+      activePickResult = null;
+    }
+
+    function setPickScope(scope) {
+      activePickScope = scope === "single" ? "single" : "family";
+      const sCard = document.getElementById("pick-scope-single");
+      const fCard = document.getElementById("pick-scope-family");
+      const sec = document.getElementById("pick-cand-section");
+      if (sCard) sCard.classList.toggle("active", activePickScope === "single");
+      if (fCard) fCard.classList.toggle("active", activePickScope === "family");
+      if (sec) sec.style.display = activePickScope === "family" ? "flex" : "none";
+      updatePickCountLabel();
+    }
+
+    function pickRoleLabel(role) {
+      const isEn = currentLang === "en-US";
+      switch (role) {
+        case "target": return isEn ? "Target" : "目标";
+        case "root": return isEn ? "Parent" : "母进程";
+        case "tree": return isEn ? "Child" : "子进程";
+        default: return isEn ? "Suite" : "同目录";
+      }
+    }
+
+    function renderPickCandidates() {
+      const box = document.getElementById("pick-candidates");
+      if (!box || !activePickResult) return;
+      const cands = Array.isArray(activePickResult.candidates) ? activePickResult.candidates : [];
+      box.innerHTML = cands.map((c, idx) => {
+        const inst = (c.instance_count || 1) > 1 ? (" ×" + c.instance_count) : "";
+        const pillCls = c.role === "target" ? "pill-green" : (c.role === "root" ? "pill-blue" : (c.role === "tree" ? "pill-violet" : "pill-slate"));
+        return '<label class="pick-cand-row">' +
+          '<input type="checkbox" data-pick-idx="' + idx + '"' + (c.selected ? ' checked' : '') + ' onchange="togglePickCand(' + idx + ', this.checked)" />' +
+          '<img src="' + procIconURL(c.pid, c.name) + '" alt="" onerror="this.style.visibility=\'hidden\'" />' +
+          '<span class="pick-cand-name" title="' + esc(c.exe_path || c.name) + '">' + esc(c.name) + esc(inst) + '</span>' +
+          '<span class="pill ' + pillCls + '" style="padding:0 5px;font-size:10px">' + pickRoleLabel(c.role) + '</span>' +
+          '<span class="pick-cand-ws">' + fmtMB(c.working_set_mb || 0) + '</span>' +
+          '</label>';
+      }).join("");
+      updatePickCountLabel();
+    }
+
+    function togglePickCand(idx, checked) {
+      if (!activePickResult || !Array.isArray(activePickResult.candidates)) return;
+      if (activePickResult.candidates[idx]) {
+        activePickResult.candidates[idx].selected = !!checked;
+      }
+      updatePickCountLabel();
+    }
+
+    function updatePickCountLabel() {
+      const el = document.getElementById("pick-cand-count");
+      const btn = document.getElementById("pick-btn-confirm");
+      const isEn = currentLang === "en-US";
+      if (!activePickResult) return;
+      const cands = Array.isArray(activePickResult.candidates) ? activePickResult.candidates : [];
+      const selCount = cands.filter(c => c.selected).length;
+      if (el) el.textContent = selCount + " / " + cands.length + (isEn ? " selected" : " 已选");
+      if (btn) btn.disabled = activePickScope === "family" && selCount === 0 && !(document.getElementById("pick-dir-chk") || {}).checked;
+    }
+
+    async function confirmWindowPick() {
+      if (!activePickResult) return;
+      const isEn = currentLang === "en-US";
+      const rules = [];
+      if (activePickScope === "single") {
+        if (activePickResult.target_name) rules.push(activePickResult.target_name);
+      } else {
+        (activePickResult.candidates || []).forEach(c => {
+          if (c.selected && c.name) rules.push(c.name);
+        });
+      }
+      const dirChk = document.getElementById("pick-dir-chk");
+      if (dirChk && dirChk.checked && activePickResult.app_dir) {
+        rules.push("dir:" + activePickResult.app_dir);
+      }
+      if (rules.length === 0) {
+        closePickModal();
+        return;
+      }
+      const btn = document.getElementById("pick-btn-confirm");
+      if (btn) btn.disabled = true;
+      try {
+        const data = await api("/api/whitelist", "POST", { action: "add_batch", names: rules });
+        if (data && data.state) renderState(data.state);
+        const added = (data && data.added_rules) ? data.added_rules.length : 0;
+        const matched = (data && data.matched_running) || 0;
+        const restored = (data && data.restored_count) || 0;
+        closePickModal();
+        showToast(isEn
+          ? ("Added " + added + " whitelist rule(s) (matched " + matched + " running, restored " + restored + ")")
+          : ("已新增 " + added + " 条白名单规则（命中 " + matched + " 个运行中实例" + (restored > 0 ? "，并即时释放 " + restored + " 个受管项）" : "）")), 5000);
+      } catch (e) {
+        showToast((isEn ? "Failed to apply whitelist: " : "批量加入白名单失败: ") + e.message, 4500);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     }
 
     async function addWhitelistName(name) {

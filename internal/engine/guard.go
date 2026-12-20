@@ -52,7 +52,7 @@ func (e *Engine) detectOrphans(procs []proc.Info, family map[uint32]bool) []Orph
 	selfPID := uint32(os.Getpid())
 
 	for _, p := range procs {
-		if p.SessionID == 0 || p.PID == selfPID || family[p.PID] || e.isProtected(p.Name) {
+		if p.SessionID == 0 || p.PID == selfPID || family[p.PID] || e.isProtectedProc(p.PID, p.Name) {
 			continue
 		}
 		if p.Private < orphanMinBytes && p.WorkingSet < orphanMinBytes {
@@ -300,9 +300,9 @@ func (e *Engine) restoreEligibleQoS(procs []proc.Info, family map[uint32]bool, s
 		// entering foreground family, or explicitly whitelisted / protected.
 		var shouldRestore bool
 		if st.StormThrottled {
-			shouldRestore = family[pid] || familyNames[strings.ToLower(p.Name)] || proc.IsShellOrSystemHost(p.Name) || e.isProtected(p.Name) || e.isStormProtected(p.Name)
+			shouldRestore = family[pid] || familyNames[strings.ToLower(p.Name)] || proc.IsShellOrSystemHost(p.Name) || e.isProtectedProc(p.PID, p.Name) || e.isStormProtected(p.Name)
 		} else {
-			shouldRestore = family[pid] || sameAppAsFG || proc.IsShellOrSystemHost(p.Name) || e.isProtected(p.Name) || activeBurst
+			shouldRestore = family[pid] || sameAppAsFG || proc.IsShellOrSystemHost(p.Name) || e.isProtectedProc(p.PID, p.Name) || activeBurst
 		}
 		if shouldRestore {
 			toRestore = append(toRestore, restoreItem{pid: pid, st: st})
@@ -416,7 +416,7 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 		if !ok {
 			continue
 		}
-		if proc.IsShellOrSystemHost(p.Name) || e.isProtected(p.Name) {
+		if proc.IsShellOrSystemHost(p.Name) || e.isProtectedProc(p.PID, p.Name) {
 			restoreProcessControls(pid, st)
 			delete(e.softState, pid)
 			continue
@@ -489,7 +489,7 @@ func (e *Engine) applySoftQoS(s Sample, targetPID uint32, family map[uint32]bool
 		if targetPID != 0 && p.PID != targetPID {
 			continue
 		}
-		if p.SessionID == 0 || p.PID == selfPID || selfFamily[p.PID] || family[p.PID] || familyNames[strings.ToLower(p.Name)] || proc.IsShellOrSystemHost(p.Name) || e.isProtected(p.Name) || e.qosDenied[p.PID] {
+		if p.SessionID == 0 || p.PID == selfPID || selfFamily[p.PID] || family[p.PID] || familyNames[strings.ToLower(p.Name)] || proc.IsShellOrSystemHost(p.Name) || e.isProtectedProc(p.PID, p.Name) || e.qosDenied[p.PID] {
 			continue
 		}
 		if p.WorkingSet < softQoSMinBytes && p.Private < softQoSMinBytes {

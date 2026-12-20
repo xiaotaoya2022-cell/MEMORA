@@ -418,8 +418,12 @@
                 <div class="whitelist-bar">
                   <div class="whitelist-bar-top">
                     <span id="whitelist-title-text" style="font-size:12px;font-weight:700;color:#047857">进程白名单（永不收紧/降档/压制）</span>
-                    <input class="mini-input" id="inp-wl-name" list="wl-proc-datalist" style="flex:1;min-width:150px" placeholder="输入或选择任意运行中进程（支持省略 .exe，如 QuickLook）" onkeydown="if(event.key==='Enter')addWhitelistFromInput()" />
+                    <input class="mini-input" id="inp-wl-name" list="wl-proc-datalist" style="flex:1;min-width:130px" placeholder="输入或选择任意运行中进程（支持省略 .exe，如 QuickLook）" onkeydown="if(event.key==='Enter')addWhitelistFromInput()" />
                     <datalist id="wl-proc-datalist"></datalist>
+                    <button class="btn-sm btn-pick" id="btn-pick-wl" onclick="startWindowPick()" title="进入聚光灯拾取模式，点击任意窗口加入白名单">
+                      <svg class="ico ico-xs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg>
+                      <span id="btn-pick-wl-txt">拾取窗口</span>
+                    </button>
                     <button class="btn-sm" id="btn-add-wl-btn" onclick="addWhitelistFromInput()">+ 添加白名单</button>
                   </div>
                   <div class="whitelist-chips" id="whitelist-chips"></div>
@@ -550,6 +554,56 @@
           </div>
         </section>
       </main>
+    </div>
+  </div>
+
+  <div class="pick-modal-backdrop" id="pick-modal" style="display:none" onclick="if(event.target===this)closePickModal()">
+    <div class="pick-modal">
+      <div class="pick-modal-hdr">
+        <div class="pick-modal-title-wrap">
+          <svg class="ico ico-sm" style="color:#059669" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg>
+          <div>
+            <div class="pick-modal-title" id="pick-modal-title">选择白名单保护范围</div>
+            <div class="card-sub" id="pick-modal-sub">已精准命中目标窗口，请选择仅保护当前进程或连坐整个应用家族</div>
+          </div>
+        </div>
+        <button class="pick-close-btn" onclick="closePickModal()" aria-label="Close">×</button>
+      </div>
+      <div class="pick-target-banner" id="pick-target-banner"></div>
+      <div class="pick-scope-grid">
+        <button class="pick-scope-card" id="pick-scope-single" onclick="setPickScope('single')">
+          <div class="pick-scope-head">
+            <span class="pick-scope-title" id="pick-single-title">仅保护当前进程</span>
+            <span class="pill pill-slate" id="pick-single-badge">精准</span>
+          </div>
+          <div class="pick-scope-desc" id="pick-single-desc">只将当前命中的可执行文件加入白名单</div>
+        </button>
+        <button class="pick-scope-card active" id="pick-scope-family" onclick="setPickScope('family')">
+          <div class="pick-scope-head">
+            <span class="pick-scope-title" id="pick-family-title">连坐整个应用家族</span>
+            <span class="pill pill-green" id="pick-family-badge">推荐</span>
+          </div>
+          <div class="pick-scope-desc" id="pick-family-desc">一次性保护母进程、子进程及同安装目录套件</div>
+        </button>
+      </div>
+      <div class="pick-cand-section" id="pick-cand-section">
+        <div class="pick-cand-hdr">
+          <span id="pick-cand-hdr-txt">关联进程清单（可按需取消勾选）</span>
+          <span class="card-sub" id="pick-cand-count">0 项</span>
+        </div>
+        <div class="pick-cand-list" id="pick-candidates"></div>
+      </div>
+      <label class="pick-dir-opt" id="pick-dir-row" style="display:none">
+        <input type="checkbox" id="pick-dir-chk" onchange="updatePickCountLabel()" />
+        <div class="pick-dir-text">
+          <div class="pick-dir-title" id="pick-dir-title">同时连坐安装目录 (dir:)</div>
+          <div class="pick-dir-sub" id="pick-dir-sub">未来该软件在此目录下新拉起的任意辅助进程也将自动受保护</div>
+        </div>
+      </label>
+      <div class="pick-modal-foot">
+        <button class="btn-sm" onclick="closePickModal()" id="pick-btn-cancel">取消</button>
+        <button class="btn-sm pick-btn-confirm" onclick="confirmWindowPick()" id="pick-btn-confirm">确认加入白名单</button>
+      </div>
     </div>
   </div>
 

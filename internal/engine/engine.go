@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -913,10 +914,36 @@ func isEssentialInteractive(name string) bool {
 	}
 }
 
+func normalizeDirRule(rule string) string {
+	trimmed := strings.TrimSpace(rule)
+	if len(trimmed) < 4 || !strings.EqualFold(trimmed[:4], "dir:") {
+		return ""
+	}
+	raw := strings.TrimSpace(trimmed[4:])
+	if raw == "" {
+		return ""
+	}
+	clean := strings.TrimRight(filepath.Clean(raw), `\/`)
+	if clean == "" || len(clean) <= 2 {
+		return ""
+	}
+	return "dir:" + strings.ToLower(clean)
+}
+
+func matchesDirRule(exePath, rule string) bool {
+	norm := normalizeDirRule(rule)
+	if norm == "" || exePath == "" {
+		return false
+	}
+	dir := strings.TrimPrefix(norm, "dir:")
+	lowExe := strings.ToLower(strings.TrimRight(filepath.Clean(exePath), `\/`))
+	return lowExe == dir || strings.HasPrefix(lowExe, dir+`\`)
+}
+
 func matchesProcessRule(procName, rule string) bool {
 	p := strings.ToLower(strings.TrimSpace(procName))
 	r := strings.ToLower(strings.TrimSpace(rule))
-	if p == "" || r == "" {
+	if p == "" || r == "" || strings.HasPrefix(r, "dir:") {
 		return false
 	}
 	if p == r {
@@ -928,6 +955,41 @@ func matchesProcessRule(procName, rule string) bool {
 	}
 	if !strings.Contains(r, ".") {
 		return p == r+".exe"
+	}
+	return false
+}
+
+// IsEssentialSystemProcess reports whether name is a core Windows shell/interactive
+// host that MEMORA protects permanently by default.
+func IsEssentialSystemProcess(name string) bool {
+	return isEssentialInteractive(name) || proc.IsShellOrSystemHost(name)
+}
+
+func (e *Engine) hasDirWhitelistRules() bool {
+	for _, w := range e.cfg.Whitelist {
+		if normalizeDirRule(w) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// IsProcessWhitelisted reports whether pid/name is explicitly protected by a user
+// whitelist rule (name, wildcard, or dir: rule).
+func (e *Engine) IsProcessWhitelisted(pid uint32, name string) bool {
+	for _, w := range e.cfg.Whitelist {
+		if matchesProcessRule(name, w) {
+			return true
+		}
+	}
+	if pid > 4 && e.hasDirWhitelistRules() {
+		if exePath := proc.ProcessExePath(pid); exePath != "" {
+			for _, w := range e.cfg.Whitelist {
+				if matchesDirRule(exePath, w) {
+					return true
+				}
+			}
+		}
 	}
 	return false
 }
@@ -944,6 +1006,22 @@ func (e *Engine) isProtected(name string) bool {
 	for _, w := range e.cfg.Whitelist {
 		if matchesProcessRule(name, w) {
 			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) isProtectedProc(pid uint32, name string) bool {
+	if e.isProtected(name) {
+		return true
+	}
+	if pid > 4 && e.hasDirWhitelistRules() {
+		if exePath := proc.ProcessExePath(pid); exePath != "" {
+			for _, w := range e.cfg.Whitelist {
+				if matchesDirRule(exePath, w) {
+					return true
+				}
+			}
 		}
 	}
 	return false

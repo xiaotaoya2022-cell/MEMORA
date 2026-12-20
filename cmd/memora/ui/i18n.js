@@ -102,6 +102,19 @@ const I18N = {
         whitelist_title: "进程白名单（永不收紧/降档/压制）",
         inp_wl_ph: "输入或选择任意运行中进程（支持省略 .exe，如 QuickLook）",
         btn_add_wl: "+ 添加白名单",
+        btn_pick_wl: "拾取窗口",
+        pick_modal_title: "选择白名单保护范围",
+        pick_modal_sub: "已精准命中目标窗口，请选择仅保护当前进程或连坐整个应用家族",
+        pick_single_title: "仅保护当前进程",
+        pick_single_badge: "精准",
+        pick_single_desc: "只将当前命中的可执行文件加入白名单",
+        pick_family_title: "连坐整个应用家族",
+        pick_family_badge: "推荐",
+        pick_family_desc: "一次性保护母进程、子进程及同安装目录套件",
+        pick_cand_hdr: "关联进程清单（可按需取消勾选）",
+        pick_dir_sub: "未来该软件在此目录下新拉起的任意辅助进程也将自动受保护",
+        pick_btn_cancel: "取消",
+        pick_btn_confirm: "确认加入白名单",
         filter_all: "全部",
         filter_storm: "风暴压制中",
         filter_verylow: "VeryLow 内存档",
@@ -252,6 +265,19 @@ const I18N = {
         whitelist_title: "Whitelist (Protected)",
         inp_wl_ph: "Type or pick any running process (e.g. QuickLook or QuickLook.exe)",
         btn_add_wl: "+ Whitelist",
+        btn_pick_wl: "Pick Window",
+        pick_modal_title: "Choose Whitelist Scope",
+        pick_modal_sub: "Window captured. Protect only this process or its entire app family & suite.",
+        pick_single_title: "This Process Only",
+        pick_single_badge: "Exact",
+        pick_single_desc: "Add only the clicked executable to the whitelist",
+        pick_family_title: "Entire App Family",
+        pick_family_badge: "Recommended",
+        pick_family_desc: "Protect parent, child tree, and same-folder suite helpers together",
+        pick_cand_hdr: "Related processes (uncheck any to exclude)",
+        pick_dir_sub: "Future helper executables launched from this folder will also be protected",
+        pick_btn_cancel: "Cancel",
+        pick_btn_confirm: "Add to Whitelist",
         filter_all: "All",
         filter_storm: "Storm Suppressed",
         filter_verylow: "VeryLow Tier",
@@ -409,6 +435,19 @@ const I18N = {
       const inpWl = document.getElementById("inp-wl-name");
       if (inpWl) inpWl.placeholder = t("inp_wl_ph");
       setTxt("btn-add-wl-btn", t("btn_add_wl"));
+      setTxt("btn-pick-wl-txt", t("btn_pick_wl"));
+      setTxt("pick-modal-title", t("pick_modal_title"));
+      setTxt("pick-modal-sub", t("pick_modal_sub"));
+      setTxt("pick-single-title", t("pick_single_title"));
+      setTxt("pick-single-badge", t("pick_single_badge"));
+      setTxt("pick-single-desc", t("pick_single_desc"));
+      setTxt("pick-family-title", t("pick_family_title"));
+      setTxt("pick-family-badge", t("pick_family_badge"));
+      setTxt("pick-family-desc", t("pick_family_desc"));
+      setTxt("pick-cand-hdr-txt", t("pick_cand_hdr"));
+      setTxt("pick-dir-sub", t("pick_dir_sub"));
+      setTxt("pick-btn-cancel", t("pick_btn_cancel"));
+      setTxt("pick-btn-confirm", t("pick_btn_confirm"));
 
       setTxt("flt-lbl-all", t("filter_all"));
       setTxt("flt-lbl-storm", t("filter_storm"));

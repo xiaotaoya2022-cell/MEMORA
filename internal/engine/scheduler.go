@@ -402,7 +402,7 @@ func (e *Engine) trimCandidates(
 		if targetPID != 0 && p.PID != targetPID {
 			continue
 		}
-		if p.PID == self || selfFamily[p.PID] || p.PID <= 4 || family[p.PID] || proc.IsShellOrSystemHost(p.Name) || e.isProtected(p.Name) {
+		if p.PID == self || selfFamily[p.PID] || p.PID <= 4 || family[p.PID] || proc.IsShellOrSystemHost(p.Name) || e.isProtectedProc(p.PID, p.Name) {
 			continue
 		}
 		if p.SessionID == 0 {
@@ -505,11 +505,11 @@ func (e *Engine) OptimizeWithMode(extreme bool) (OptimizeResult, error) {
 		}
 		lowerName := strings.ToLower(strings.TrimSpace(p.Name))
 		if p.SessionID == 0 {
-			if isProtectedCoreSession0(lowerName) || e.isProtected(p.Name) || e.lastCPUPct[p.PID] >= 3.0 {
+			if isProtectedCoreSession0(lowerName) || e.isProtectedProc(p.PID, p.Name) || e.lastCPUPct[p.PID] >= 3.0 {
 				continue
 			}
 		} else {
-			if family[p.PID] || familyNames[lowerName] || proc.IsShellOrSystemHost(p.Name) || e.isProtected(p.Name) || e.lastCPUPct[p.PID] >= 2.0 {
+			if family[p.PID] || familyNames[lowerName] || proc.IsShellOrSystemHost(p.Name) || e.isProtectedProc(p.PID, p.Name) || e.lastCPUPct[p.PID] >= 2.0 {
 				continue
 			}
 		}

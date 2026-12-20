@@ -148,3 +148,67 @@ func TestForegroundHookStartStop(t *testing.T) {
 	hk.Close()
 	hk.Close() // idempotent
 }
+
+func TestAppRootDirAndFamilyAnalyzer(t *testing.T) {
+	cases := []struct {
+		exe  string
+		want string
+	}{
+		{`C:\Windows\System32\notepad.exe`, ""},
+		{`C:\Program Files\helper.exe`, ""},
+		{`C:\Program Files\Tencent\Weixin\Weixin.exe`, `C:\Program Files\Tencent\Weixin`},
+		{`C:\Users\demo\AppData\Local\Programs\Antigravity\resources\bin\language_server.exe`, `C:\Users\demo\AppData\Local\Programs\Antigravity`},
+		{`C:\Users\demo\AppData\Local\Discord\app-1.0.9168\Discord.exe`, `C:\Users\demo\AppData\Local\Discord`},
+	}
+	for _, tc := range cases {
+		if got := AppRootDir(tc.exe); got != tc.want {
+			t.Fatalf("AppRootDir(%q) = %q, want %q", tc.exe, got, tc.want)
+		}
+	}
+
+	procs := []Info{
+		{PID: 10, ParentPID: 4, SessionID: 1, Name: "explorer.exe", WorkingSet: 100 << 20},
+		{PID: 100, ParentPID: 10, SessionID: 1, Name: "AppA.exe", WorkingSet: 120 << 20},
+		{PID: 101, ParentPID: 100, SessionID: 1, Name: "AppA1.exe", WorkingSet: 80 << 20},
+		{PID: 102, ParentPID: 100, SessionID: 1, Name: "AppA2.exe", WorkingSet: 60 << 20},
+		{PID: 103, ParentPID: 101, SessionID: 1, Name: "conhost.exe", WorkingSet: 10 << 20},
+		{PID: 200, ParentPID: 10, SessionID: 1, Name: "AppADaemon.exe", WorkingSet: 40 << 20},
+		{PID: 300, ParentPID: 10, SessionID: 1, Name: "Other.exe", WorkingSet: 200 << 20},
+	}
+	paths := map[uint32]string{
+		10:  `C:\Windows\explorer.exe`,
+		100: `D:\Apps\AppA\AppA.exe`,
+		101: `D:\Apps\AppA\bin\AppA1.exe`,
+		102: `D:\Apps\AppA\AppA2.exe`,
+		103: `C:\Windows\System32\conhost.exe`,
+		200: `D:\Apps\AppA\AppADaemon.exe`,
+		300: `D:\Apps\Other\Other.exe`,
+	}
+	res := buildWindowPickResultWithPath(
+		PickableWindow{PID: 101, Title: "AppA Window"},
+		procs,
+		func(pid uint32) string { return paths[pid] },
+	)
+	if res.RootPID != 100 || res.RootName != "AppA.exe" {
+		t.Fatalf("expected root AppA.exe(100), got %s(%d)", res.RootName, res.RootPID)
+	}
+	if res.AppDir != `D:\Apps\AppA` {
+		t.Fatalf("expected AppDir D:\\Apps\\AppA, got %q", res.AppDir)
+	}
+	gotNames := map[string]string{}
+	for _, c := range res.Candidates {
+		gotNames[c.Name] = c.Role
+	}
+	if gotNames["AppA1.exe"] != "target" || gotNames["AppA.exe"] != "root" || gotNames["AppA2.exe"] != "tree" || gotNames["AppADaemon.exe"] != "suite" {
+		t.Fatalf("unexpected candidates: %+v", res.Candidates)
+	}
+	if _, bad := gotNames["explorer.exe"]; bad {
+		t.Fatalf("explorer.exe must not be included in family: %+v", res.Candidates)
+	}
+	if _, bad := gotNames["conhost.exe"]; bad {
+		t.Fatalf("conhost.exe must be filtered out: %+v", res.Candidates)
+	}
+	if _, bad := gotNames["Other.exe"]; bad {
+		t.Fatalf("Other.exe must not be included: %+v", res.Candidates)
+	}
+}

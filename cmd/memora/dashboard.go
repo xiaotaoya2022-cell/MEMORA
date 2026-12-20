@@ -143,6 +143,8 @@ type dashboardState struct {
 	RunningProcessNames []string                    `json:"running_process_names,omitempty"`
 	StartupEnabled      bool                        `json:"startup_enabled"`
 	StartupMode         string                      `json:"startup_mode,omitempty"`
+	PendingPick         *proc.WindowPickResult      `json:"pending_pick,omitempty"`
+	PendingPickID       uint64                      `json:"pending_pick_id,omitempty"`
 }
 
 type toggleRequest struct {
@@ -181,6 +183,8 @@ type dashboardServer struct {
 	startupEnabled   bool
 	startupMode      string
 	lastStartupCheck time.Time
+	pendingPick      *proc.WindowPickResult
+	pendingPickID    uint64
 
 	optMu          sync.Mutex
 	optInFlight    bool
@@ -237,6 +241,8 @@ func newDashboardServer(
 	mux.HandleFunc("/api/suppress-storms", d.withAuth(d.handleSuppressStorms))
 	mux.HandleFunc("/api/storm-list", d.withAuth(d.handleStormList))
 	mux.HandleFunc("/api/whitelist", d.withAuth(d.handleWhitelist))
+	mux.HandleFunc("/api/pick-window", d.withAuth(d.handlePickWindow))
+	mux.HandleFunc("/api/pick-clear", d.withAuth(d.handlePickClear))
 	mux.HandleFunc("/api/proc-icon", d.withAuth(d.handleProcIcon))
 	mux.HandleFunc("/api/export-report", d.withAuth(d.handleExportReport))
 	mux.HandleFunc("/api/window-ctl", d.withAuth(d.handleWindowCtl))
@@ -484,6 +490,8 @@ func (d *dashboardServer) snapshotState() dashboardState {
 		RunningProcessNames: uniqueRunningProcessNames(d.lastProcs, 200),
 		StartupEnabled:      startupOn,
 		StartupMode:         startupMode,
+		PendingPick:         d.pendingPick,
+		PendingPickID:       d.pendingPickID,
 	}
 }
 
@@ -1749,24 +1757,163 @@ func (d *dashboardServer) handleRestartExplorer(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, resp)
 }
 
+type whitelistRequest struct {
+	Action string   `json:"action"`
+	Name   string   `json:"name"`
+	Names  []string `json:"names,omitempty"`
+}
+
+func (d *dashboardServer) SetPendingPick(res proc.WindowPickResult) {
+	cp := res
+	d.mu.Lock()
+	d.pendingPickID++
+	d.pendingPick = &cp
+	d.mu.Unlock()
+}
+
+func (d *dashboardServer) executeWindowPicker() (proc.WindowPickResult, bool) {
+	d.mu.RLock()
+	lang := d.cfg.Language
+	managedSlice := d.managed
+	d.mu.RUnlock()
+
+	managedSet := make(map[uint32]bool, len(managedSlice))
+	for _, m := range managedSlice {
+		managedSet[m.PID] = true
+	}
+
+	var wlCopy []string
+	if d.runOnEngine != nil {
+		_ = d.runOnEngine(func(eng *engine.Engine) {
+			wlCopy = eng.Whitelist()
+		})
+	}
+	isWL := func(pid uint32, name string) bool {
+		if len(wlCopy) == 0 {
+			return false
+		}
+		lowName := strings.ToLower(strings.TrimSpace(name))
+		var exeLow string
+		exeLoaded := false
+		for _, r := range wlCopy {
+			rl := strings.ToLower(strings.TrimSpace(r))
+			if strings.HasPrefix(rl, "dir:") {
+				if pid <= 4 {
+					continue
+				}
+				if !exeLoaded {
+					exeLow = strings.ToLower(strings.TrimRight(filepath.Clean(proc.ProcessExePath(pid)), `\/`))
+					exeLoaded = true
+				}
+				dir := strings.TrimRight(filepath.Clean(strings.TrimSpace(rl[4:])), `\/`)
+				if exeLow != "" && dir != "" && (exeLow == dir || strings.HasPrefix(exeLow, dir+`\`)) {
+					return true
+				}
+				continue
+			}
+			if lowName == rl {
+				return true
+			}
+			if strings.HasSuffix(rl, "*") {
+				pref := strings.TrimSuffix(rl, "*")
+				if pref != "" && strings.HasPrefix(lowName, pref) {
+					return true
+				}
+			} else if !strings.Contains(rl, ".") && lowName == rl+".exe" {
+				return true
+			}
+		}
+		return false
+	}
+	isMgd := func(pid uint32) bool {
+		return managedSet[pid]
+	}
+
+	return RunWindowPicker(lang, isWL, isMgd)
+}
+
+// RunPickerAndOpenConfirm triggers the spotlight window picker from the tray menu;
+// when a window is picked, it stores the pending result and opens/focuses the UI.
+func (d *dashboardServer) RunPickerAndOpenConfirm() {
+	res, ok := d.executeWindowPicker()
+	if !ok {
+		return
+	}
+	d.SetPendingPick(res)
+	d.OpenWindow()
+}
+
+func (d *dashboardServer) handlePickWindow(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	hwnd := dashHWND.Load()
+	wasVisible := false
+	if hwnd != 0 {
+		if v, _, _ := procIsWindowVisible.Call(hwnd); v != 0 {
+			wasVisible = true
+			_, _, _ = procShowWindow.Call(hwnd, swHide)
+			time.Sleep(80 * time.Millisecond)
+		}
+	}
+
+	res, ok := d.executeWindowPicker()
+
+	if wasVisible && hwnd != 0 {
+		_, _, _ = procPostMessage.Call(hwnd, wmDashAction, dashActShowFocus, 0)
+	}
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"cancelled": false,
+		"result":    res,
+	})
+}
+
+func (d *dashboardServer) handlePickClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ID uint64 `json:"id"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	d.mu.Lock()
+	if req.ID == 0 || req.ID == d.pendingPickID {
+		d.pendingPick = nil
+	}
+	d.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 func (d *dashboardServer) handleWhitelist(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var req stormListRequest
+	var req whitelistRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	action := strings.ToLower(strings.TrimSpace(req.Action))
 	var addRes engine.WhitelistAddResult
+	var batchRes engine.WhitelistBatchResult
 	ok := false
-	isAdd := strings.EqualFold(strings.TrimSpace(req.Action), "add")
+	isAdd := action == "add"
+	isBatch := action == "add_batch"
 	err := d.runOnEngine(func(eng *engine.Engine) {
-		switch strings.ToLower(strings.TrimSpace(req.Action)) {
+		switch action {
 		case "add":
 			addRes = eng.AddWhitelistDetailed(req.Name)
 			ok = addRes.Added
+		case "add_batch":
+			batchRes = eng.AddWhitelistBatch(req.Names)
+			ok = len(batchRes.AddedRules) > 0
 		case "remove":
 			ok = eng.RemoveWhitelist(req.Name)
 		}
@@ -1788,6 +1935,12 @@ func (d *dashboardServer) handleWhitelist(w http.ResponseWriter, r *http.Request
 		resp["canonical_name"] = addRes.CanonicalName
 		resp["matched_running"] = addRes.MatchedRunning
 		resp["restored_count"] = addRes.RestoredCount
+	}
+	if isBatch {
+		resp["added_rules"] = batchRes.AddedRules
+		resp["already_rules"] = batchRes.AlreadyRules
+		resp["matched_running"] = batchRes.MatchedRunning
+		resp["restored_count"] = batchRes.RestoredCount
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

@@ -341,6 +341,7 @@ func (st *trayMenuState) rebuildItems() {
 		items = []trayMenuItem{
 			{ID: idTrayOpenUI, Label: "Open MEMORA Dispatch Center", Badge: "Home", Bold: true, DotCol: 0x00EB6325},
 			{ID: idTrayOptimize, Label: optLabel, Badge: optBadge, DotCol: optDotCol, KeepOpen: true},
+			{ID: idTrayPickWhitelist, Label: "Pick Window to Whitelist", Badge: "Pick", DotCol: 0x0081B910},
 			{Sep: true},
 			{ID: idTrayToggleMode, Label: modeItemLabel, Badge: modeItemBadge, DotCol: modeBadgeCol, KeepOpen: true},
 			{ID: idTrayToggleEdge, Label: edgeItemLabel, Badge: edgeItemBadge, DotCol: edgeBadgeCol, KeepOpen: true},
@@ -356,6 +357,7 @@ func (st *trayMenuState) rebuildItems() {
 		items = []trayMenuItem{
 			{ID: idTrayOpenUI, Label: "打开 MEMORA 性能调度中心", Badge: "主页", Bold: true, DotCol: 0x00EB6325},
 			{ID: idTrayOptimize, Label: optLabel, Badge: optBadge, DotCol: optDotCol, KeepOpen: true},
+			{ID: idTrayPickWhitelist, Label: "拾取窗口加入白名单", Badge: "选窗", DotCol: 0x0081B910},
 			{Sep: true},
 			{ID: idTrayToggleMode, Label: modeItemLabel, Badge: modeItemBadge, DotCol: modeBadgeCol, KeepOpen: true},
 			{ID: idTrayToggleEdge, Label: edgeItemLabel, Badge: edgeItemBadge, DotCol: edgeBadgeCol, KeepOpen: true},

@@ -868,3 +868,39 @@ func TestAltTabAndHookProcessesProtected(t *testing.T) {
 		}
 	}
 }
+
+func TestDirWhitelistRuleAndBatch(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("LOCALAPPDATA", tmp)
+
+	if !matchesDirRule(`C:\Apps\Foo\foo.exe`, `dir:C:\Apps\Foo`) {
+		t.Fatalf("expected exact app dir match")
+	}
+	if !matchesDirRule(`C:\Apps\Foo\bin\helper.exe`, `dir:C:\Apps\Foo\`) {
+		t.Fatalf("expected subdir match with trailing backslash")
+	}
+	if matchesDirRule(`C:\Apps\FooBar\other.exe`, `dir:C:\Apps\Foo`) {
+		t.Fatalf("sibling dir FooBar must NOT match dir:Foo")
+	}
+	if matchesProcessRule("foo.exe", `dir:C:\Apps\Foo`) {
+		t.Fatalf("matchesProcessRule must ignore dir: rules")
+	}
+
+	eng := New(config.Default(), nil)
+	res := eng.AddWhitelistBatch([]string{"AppA", "appa.exe", `dir:D:\Apps\AppA\`})
+	if len(res.AddedRules) != 2 {
+		t.Fatalf("expected 2 deduplicated added rules, got %+v", res.AddedRules)
+	}
+	if !eng.isProtected("appa.exe") {
+		t.Fatalf("expected appa.exe protected after batch add")
+	}
+	if !eng.hasDirWhitelistRules() {
+		t.Fatalf("expected hasDirWhitelistRules()==true")
+	}
+	if !eng.RemoveWhitelist(`DIR:D:\Apps\AppA`) {
+		t.Fatalf("expected case-insensitive removal of dir: rule")
+	}
+	if eng.hasDirWhitelistRules() {
+		t.Fatalf("expected hasDirWhitelistRules()==false after removal")
+	}
+}
