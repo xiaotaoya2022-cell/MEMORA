@@ -13,6 +13,11 @@ const (
 	dwmwaExtendedFrameBounds = 9
 	dwmwaCloaked             = 14
 	maxExePathCacheEntries   = 512
+
+	gwlExStyle      = ^uintptr(19) // -20 (GWL_EXSTYLE)
+	wsExTransparent = 0x00000020
+	wsExLayered     = 0x00080000
+	lwaAlpha        = 0x00000002
 )
 
 var (
@@ -25,7 +30,9 @@ var (
 	pkProcGetWindowRect    = user32.NewProc("GetWindowRect")
 	pkProcGetWindowTextW   = user32.NewProc("GetWindowTextW")
 	pkProcGetClassNameW    = user32.NewProc("GetClassNameW")
-	pkProcDwmGetWinAttr    = pickerDwmapi.NewProc("DwmGetWindowAttribute")
+	pkProcGetWindowLongPtrW = user32.NewProc("GetWindowLongPtrW")
+	pkProcGetLayeredWinAttr = user32.NewProc("GetLayeredWindowAttributes")
+	pkProcDwmGetWinAttr     = pickerDwmapi.NewProc("DwmGetWindowAttribute")
 
 	exePathMu    sync.Mutex
 	exePathCache = map[uint32]string{}
@@ -251,6 +258,27 @@ func enumPickableWindowCB(hwnd uintptr, lparam uintptr) uintptr {
 	_, _, _ = procGetWindowThreadProcessID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
 	if pid == 0 || pid == pkEnumExclude {
 		return 1
+	}
+
+	// Skip click-through overlays (WS_EX_TRANSPARENT) and completely invisible alpha=0 ghost windows.
+	if pkProcGetWindowLongPtrW.Find() == nil {
+		exStyle, _, _ := pkProcGetWindowLongPtrW.Call(hwnd, gwlExStyle)
+		if (exStyle & wsExTransparent) != 0 {
+			return 1
+		}
+		if (exStyle&wsExLayered) != 0 && pkProcGetLayeredWinAttr.Find() == nil {
+			var crKey uint32
+			var bAlpha byte
+			var dwFlags uint32
+			if ok, _, _ := pkProcGetLayeredWinAttr.Call(
+				hwnd,
+				uintptr(unsafe.Pointer(&crKey)),
+				uintptr(unsafe.Pointer(&bAlpha)),
+				uintptr(unsafe.Pointer(&dwFlags)),
+			); ok != 0 && (dwFlags&lwaAlpha) != 0 && bAlpha == 0 {
+				return 1
+			}
+		}
 	}
 
 	// Skip DWM-cloaked windows (other virtual desktops or suspended UWP apps).

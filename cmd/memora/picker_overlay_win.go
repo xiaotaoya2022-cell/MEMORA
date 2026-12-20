@@ -21,6 +21,8 @@ const (
 	smCyVirtualScreen = 79
 
 	idcCross      = 32515
+	wmNcHitTest   = 0x0084
+	htClient      = 1
 	wmRButtonDown = 0x0204
 
 	pickerClassName      = "MEMORAWindowPickerOverlay"
@@ -387,11 +389,13 @@ func (s *pickerSession) render() {
 			y2 = hInt
 		}
 
-		// 2. Spotlight cutout: set alpha=0 so target window shines at 100% brightness.
+		// 2. Spotlight cutout: use alpha=1/255 (visually 100% transparent) so Windows
+		// WS_EX_LAYERED hit-testing keeps delivering WM_MOUSEMOVE / WM_LBUTTONDOWN to the
+		// overlay instead of falling through Alpha=0 pixels to the window underneath.
 		for y := y1; y < y2; y++ {
 			row := px[y*wInt:]
 			for x := x1; x < x2; x++ {
-				row[x] = 0x00000000
+				row[x] = 0x01000000
 			}
 		}
 
@@ -559,6 +563,9 @@ func fillRectPremul(px []uint32, w, h, x1, y1, x2, y2 int, col uint32) {
 func pickerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	s := activePicker
 	switch msg {
+	case wmNcHitTest:
+		return htClient
+
 	case wmSetCursor:
 		crossCursor, _, _ := procLoadCursorW.Call(0, idcCross)
 		_, _, _ = procSetCursorWin.Call(crossCursor)
