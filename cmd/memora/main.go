@@ -24,7 +24,7 @@ import (
 	"memora/internal/winmem"
 )
 
-const version = "0.3.0"
+const version = "0.4.0"
 
 const runKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 

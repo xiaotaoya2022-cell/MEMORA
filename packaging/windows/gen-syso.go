@@ -28,7 +28,7 @@ type iconDirEntry struct {
 
 const appManifestXML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="0.3.0.0" processorArchitecture="amd64" name="MEMORA.Desktop.Agent" type="win32"/>
+  <assemblyIdentity version="0.4.0.0" processorArchitecture="amd64" name="MEMORA.Desktop.Agent" type="win32"/>
   <description>MEMORA 智能性能调度与物理内存真相中心</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
@@ -248,12 +248,12 @@ func buildVersionInfoBlob() []byte {
 	stringsList := [][2]string{
 		{"CompanyName", "MEMORA Project"},
 		{"FileDescription", "MEMORA 智能性能调度与物理内存真相中心"},
-		{"FileVersion", "0.3.0.0"},
+		{"FileVersion", "0.4.0.0"},
 		{"InternalName", "memora"},
 		{"LegalCopyright", "Copyright (c) 2026 MEMORA Project (MIT License)"},
 		{"OriginalFilename", "memora.exe"},
 		{"ProductName", "MEMORA"},
-		{"ProductVersion", "0.3.0"},
+		{"ProductVersion", "0.4.0"},
 	}
 
 	var stringNodes [][]byte
