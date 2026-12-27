@@ -167,13 +167,14 @@ func (e *Engine) OnForegroundChanged(fgPID uint32) {
 	for pid := range e.afkFrozenPIDs {
 		if pid == fgPID || e.afkParentPIDs[pid] == fgPID {
 			wakePIDs = append(wakePIDs, pid)
-			delete(e.afkFrozenPIDs, pid)
-			delete(e.afkParentPIDs, pid)
 		}
 	}
-	e.afkMu.Unlock()
 	for _, pid := range wakePIDs {
-		_ = proc.ResumeProcess(pid)
+		e.afkResumeLocked(pid)
+	}
+	e.afkMu.Unlock()
+	if len(wakePIDs) > 0 {
+		e.persistAFKSuspensionState()
 	}
 
 	// 2. Immediate soft QoS / MemoryPriority / SoftWSCap restore.

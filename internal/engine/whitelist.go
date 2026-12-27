@@ -164,6 +164,7 @@ func (e *Engine) AddWhitelistBatch(rules []string) WhitelistBatchResult {
 	}
 
 	var toResume []uint32
+	depths := map[uint32]int{}
 	e.afkMu.Lock()
 	for pid, frozenName := range e.afkFrozenPIDs {
 		exePath := ""
@@ -172,14 +173,21 @@ func (e *Engine) AddWhitelistBatch(rules []string) WhitelistBatchResult {
 		}
 		if matchesAnyRule(pid, frozenName, exePath, cleanRules) {
 			toResume = append(toResume, pid)
-			delete(e.afkFrozenPIDs, pid)
-			delete(e.afkParentPIDs, pid)
+			d := e.afkSuspendDepth[pid]
+			if d < 1 {
+				d = 1
+			}
+			depths[pid] = d
+			e.afkDropTrackingLocked(pid)
 		}
 	}
 	e.afkMu.Unlock()
 	for _, pid := range toResume {
-		_ = proc.ResumeProcess(pid)
+		_ = proc.ResumeProcessTimes(pid, depths[pid])
 		restores++
+	}
+	if len(toResume) > 0 {
+		e.persistAFKSuspensionState()
 	}
 
 	if e.lg != nil && restores > 0 {

@@ -1282,11 +1282,48 @@
       gap: 6px;
       flex-wrap: wrap;
     }
+    .whitelist-chips-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
+      min-width: 0;
+    }
     .whitelist-chips {
       display: flex;
       flex-wrap: wrap;
+      align-content: flex-start;
       gap: 5px;
+      width: 100%;
+      max-height: 56px; /* two chip rows: the card never grows with more rules */
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding-right: 4px;
+      box-sizing: border-box;
+      scrollbar-width: thin;
+      scrollbar-color: #cbd5e1 transparent;
     }
+    .whitelist-chips.is-expanded {
+      max-height: 184px; /* bounded even when expanded */
+    }
+    .whitelist-chips::-webkit-scrollbar { width: 5px; }
+    .whitelist-chips::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+    .whitelist-chips::-webkit-scrollbar-track { background: transparent; }
+    .wl-toggle-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 8px;
+      border-radius: 6px;
+      border: 1px dashed #a7f3d0;
+      background: #f0fdf4;
+      color: #047857;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.6;
+      cursor: pointer;
+    }
+    .wl-toggle-btn:hover { background: #dcfce7; border-color: #6ee7b7; }
     .wl-chip {
       display: inline-flex;
       align-items: center;

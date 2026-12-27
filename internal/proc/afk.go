@@ -81,3 +81,28 @@ func ResumeProcess(pid uint32) error {
 	}
 	return nil
 }
+
+// ResumeProcessTimes calls NtResumeProcess exactly n times (minimum 1) so every
+// previously paired SuspendProcess call is undone. NtSuspendProcess accumulates a
+// per-thread suspend count and each NtResumeProcess only decrements it by one, so
+// callers must remember how many times they suspended a PID and pass the same depth
+// here. Resuming an already running process is a kernel no-op, so over-calling is safe.
+func ResumeProcessTimes(pid uint32, n int) error {
+	if pid <= 4 {
+		return nil
+	}
+	if n < 1 {
+		n = 1
+	}
+	var firstErr error
+	for i := 0; i < n; i++ {
+		if err := ResumeProcess(pid); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			// The process most likely exited or lost its handle; further calls cannot help.
+			break
+		}
+	}
+	return firstErr
+}

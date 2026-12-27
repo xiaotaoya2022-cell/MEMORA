@@ -254,6 +254,10 @@ func cmdTray(args []string) {
 	var latestSelfWS uint64
 	var lastOptNote string
 	hasLatest := false
+	lastCfgMod := time.Time{}
+	if st, statErr := os.Stat(config.Path()); statErr == nil {
+		lastCfgMod = st.ModTime()
+	}
 	modeCh := make(chan string, 4)
 	restoreCh := make(chan struct{}, 1)
 	cmdCh := make(chan engineCmd, 16)
@@ -411,6 +415,28 @@ func cmdTray(args []string) {
 				}
 				postMsg(wmUpdateTooltip)
 			case <-ticker.C:
+				// Hot-reload config.json edits made outside the UI (hand edits, scripts, other tools)
+				// so whitelist / mode / action changes take effect without restarting the daemon.
+				if st, statErr := os.Stat(config.Path()); statErr == nil && st.ModTime().After(lastCfgMod) {
+					lastCfgMod = st.ModTime()
+					if eng.ReloadConfigFromDisk() {
+						opts.Act = eng.Mode() == "guard"
+						c := eng.ConfigSnapshot()
+						stateMu.Lock()
+						currentMode = c.Mode
+						currentEdgeOn = c.Actions.EdgeHorizon
+						currentLang = c.Language
+						stateMu.Unlock()
+						postMsg(wmUpdateTooltip)
+						if dash != nil {
+							stateMu.Lock()
+							a := latest
+							stateMu.Unlock()
+							a.SoftManaged = len(eng.ManagedProcesses())
+							dash.UpdateFromEngine(eng, a, false, false)
+						}
+					}
+				}
 				opts.Act = eng.Mode() == "guard"
 				if a, err := eng.Step(opts); err == nil {
 					stateMu.Lock()

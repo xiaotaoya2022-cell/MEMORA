@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"memora/internal/engine"
@@ -24,11 +25,25 @@ const (
 	wmNcHitTest   = 0x0084
 	htClient      = 1
 	wmRButtonDown = 0x0204
+	wmCloseMsg    = 0x0010
 
-	pickerClassName      = "MEMORAWindowPickerOverlay"
-	pickerTimeoutTimerID = 301
-	pickerTimeoutMS      = 60 * 1000
+	pickerClassName        = "MEMORAWindowPickerOverlay"
+	pickerTimeoutTimerID   = 301
+	pickerTimeoutMS        = 60 * 1000
+	pickerHeartbeatTimerID = 302
+	pickerHeartbeatMS      = 250
+	pickerStallThreshold   = 4 * time.Second
 )
+
+// pickWindowStatus is the precomputed protection state of one pickable window.
+// It is resolved during the snapshot phase (before the overlay window exists) so the
+// overlay UI thread never performs a cross-process call while hovering/rendering.
+type pickWindowStatus struct {
+	name  string
+	isSys bool
+	isWL  bool
+	isMgd bool
+}
 
 type pickerSession struct {
 	hwnd          uintptr
@@ -37,15 +52,18 @@ type pickerSession struct {
 	dpi           int32
 	lang          string
 	wins          []proc.PickableWindow
+	statuses      []pickWindowStatus
 	procs         []proc.Info
 	wsByPID       map[uint32]float64
-	nameByPID     map[uint32]string
-	isWhitelisted func(pid uint32, name string) bool
-	isManaged     func(pid uint32) bool
 
 	hoverIdx  int
+	pickedIdx int
 	picked    bool
 	pickedWin proc.PickableWindow
+
+	alive      atomic.Bool
+	heartbeat  atomic.Int64 // unix nanos, refreshed by a 250ms WM_TIMER
+	closeAsked atomic.Bool
 
 	memDC  uintptr
 	dib    uintptr
@@ -53,6 +71,11 @@ type pickerSession struct {
 	bits   unsafe.Pointer
 	font1  uintptr
 	font2  uintptr
+}
+
+type pickerOutcome struct {
+	res proc.WindowPickResult
+	ok  bool
 }
 
 var (
@@ -66,6 +89,12 @@ var (
 // Win32 window messages (zero global low-level hooks). Hovering any window punches
 // a 100% clear cutout with a colored frame and HUD label. Left-click selects;
 // right-click, ESC, focus loss, or 60s timeout cleanly cancels.
+//
+// Robustness contract: a frozen / suspended target process must never be able to
+// freeze MEMORA. All per-target inspection happens up-front on the calling goroutine,
+// the overlay UI thread only reads precomputed maps, a heartbeat timer watches the
+// overlay message loop, and the caller stops waiting after a hard deadline even if the
+// overlay thread is wedged inside a blocking Win32 call.
 func RunWindowPicker(
 	lang string,
 	isWhitelisted func(pid uint32, name string) bool,
@@ -86,13 +115,28 @@ func RunWindowPicker(
 		wsByPID[p.PID] = float64(p.WorkingSet) / (1 << 20)
 		nameByPID[p.PID] = p.Name
 	}
+	statuses := make([]pickWindowStatus, len(wins))
+	for i, w := range wins {
+		name := nameByPID[w.PID]
+		if name == "" {
+			name = proc.ProcessNameByPID(w.PID)
+		}
+		st := pickWindowStatus{
+			name:  name,
+			isSys: engine.IsEssentialSystemProcess(name),
+		}
+		if isWhitelisted != nil {
+			st.isWL = isWhitelisted(w.PID, name)
+		}
+		if isManaged != nil {
+			st.isMgd = isManaged(w.PID)
+		}
+		statuses[i] = st
+	}
 
-	var result proc.WindowPickResult
-	var okPick bool
-	done := make(chan struct{})
+	outCh := make(chan pickerOutcome, 1)
 
 	go func() {
-		defer close(done)
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 
@@ -105,6 +149,7 @@ func RunWindowPicker(
 		vw := int32(vwRaw)
 		vh := int32(vhRaw)
 		if vw <= 0 || vh <= 0 {
+			outCh <- pickerOutcome{}
 			return
 		}
 
@@ -131,21 +176,20 @@ func RunWindowPicker(
 		})
 
 		s := &pickerSession{
-			vx:            vx,
-			vy:            vy,
-			vw:            vw,
-			vh:            vh,
-			dpi:           dpi,
-			lang:          lang,
-			wins:          wins,
-			procs:         procs,
-			wsByPID:       wsByPID,
-			nameByPID:     nameByPID,
-			isWhitelisted: isWhitelisted,
-			isManaged:     isManaged,
-			hoverIdx:      -1,
+			vx:       vx,
+			vy:       vy,
+			vw:       vw,
+			vh:       vh,
+			dpi:      dpi,
+			lang:     lang,
+			wins:     wins,
+			statuses: statuses,
+			procs:    procs,
+			wsByPID:  wsByPID,
+			hoverIdx: -1,
 		}
 		if !s.initSurface() {
+			outCh <- pickerOutcome{}
 			return
 		}
 		defer s.cleanupSurface()
@@ -162,13 +206,18 @@ func RunWindowPicker(
 			0, 0, hInst, 0,
 		)
 		if hwnd == 0 {
+			outCh <- pickerOutcome{}
 			return
 		}
 		s.hwnd = hwnd
+		s.heartbeat.Store(time.Now().UnixNano())
+		s.alive.Store(true)
+		defer s.alive.Store(false)
 
 		_, _, _ = procSetForeground.Call(hwnd)
 		_, _, _ = procSetFocus.Call(hwnd)
 		_, _, _ = procSetTimer.Call(hwnd, pickerTimeoutTimerID, pickerTimeoutMS, 0)
+		_, _, _ = procSetTimer.Call(hwnd, pickerHeartbeatTimerID, pickerHeartbeatMS, 0)
 
 		// Initial hover hit-test under current cursor position.
 		var pt winPoint
@@ -189,20 +238,46 @@ func RunWindowPicker(
 
 		if s.picked {
 			res := proc.BuildWindowPickResult(s.pickedWin, procs)
-			res.IsSystemCore = engine.IsEssentialSystemProcess(res.TargetName)
-			if isWhitelisted != nil {
-				res.AlreadyWhitelisted = isWhitelisted(res.TargetPID, res.TargetName)
+			if s.pickedIdx >= 0 && s.pickedIdx < len(s.statuses) {
+				st := s.statuses[s.pickedIdx]
+				res.IsSystemCore = st.isSys
+				res.AlreadyWhitelisted = st.isWL
+				res.CurrentlyManaged = st.isMgd
 			}
-			if isManaged != nil {
-				res.CurrentlyManaged = isManaged(res.TargetPID)
-			}
-			result = res
-			okPick = true
+			outCh <- pickerOutcome{res: res, ok: true}
+			return
 		}
+		outCh <- pickerOutcome{}
 	}()
 
-	<-done
-	return result, okPick
+	hardTimeout := time.Duration(pickerTimeoutMS)*time.Millisecond + 5*time.Second
+	wall := time.NewTimer(hardTimeout)
+	defer wall.Stop()
+	watch := time.NewTicker(1 * time.Second)
+	defer watch.Stop()
+	for {
+		select {
+		case out := <-outCh:
+			return out.res, out.ok
+		case <-watch.C:
+			s := activePicker
+			if s == nil || !s.alive.Load() || s.hwnd == 0 {
+				continue
+			}
+			last := s.heartbeat.Load()
+			if last > 0 && time.Since(time.Unix(0, last)) > pickerStallThreshold && s.closeAsked.CompareAndSwap(false, true) {
+				// The overlay UI thread stopped pumping messages (e.g. wedged inside a
+				// driver/Win32 call on a frozen target). Ask it to close; the hard
+				// deadline below guarantees the caller is never trapped.
+				_, _, _ = procPostMessage.Call(s.hwnd, wmCloseMsg, 0, 0)
+			}
+		case <-wall.C:
+			if s := activePicker; s != nil && s.hwnd != 0 && s.closeAsked.CompareAndSwap(false, true) {
+				_, _, _ = procPostMessage.Call(s.hwnd, wmCloseMsg, 0, 0)
+			}
+			return proc.WindowPickResult{}, false
+		}
+	}
 }
 
 func (s *pickerSession) initSurface() bool {
@@ -335,13 +410,17 @@ func (s *pickerSession) render() {
 
 	if s.hoverIdx >= 0 && s.hoverIdx < len(s.wins) {
 		hw := s.wins[s.hoverIdx]
-		name := s.nameByPID[hw.PID]
-		if name == "" {
-			name = proc.ProcessNameByPID(hw.PID)
+		var st pickWindowStatus
+		if s.hoverIdx < len(s.statuses) {
+			st = s.statuses[s.hoverIdx]
 		}
-		isSys := engine.IsEssentialSystemProcess(name)
-		isWL := s.isWhitelisted != nil && s.isWhitelisted(hw.PID, name)
-		isMgd := s.isManaged != nil && s.isManaged(hw.PID)
+		name := st.name
+		if name == "" {
+			name = fmt.Sprintf("PID %d", hw.PID)
+		}
+		isSys := st.isSys
+		isWL := st.isWL
+		isMgd := st.isMgd
 
 		statusTag := ""
 		switch {
@@ -587,6 +666,7 @@ func pickerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case wmLButtonDown:
 		if s != nil && s.hoverIdx >= 0 && s.hoverIdx < len(s.wins) {
 			s.picked = true
+			s.pickedIdx = s.hoverIdx
 			s.pickedWin = s.wins[s.hoverIdx]
 			_, _, _ = procKillTimer.Call(hwnd, pickerTimeoutTimerID)
 			_, _, _ = procDestroyWindow.Call(hwnd)
@@ -611,6 +691,10 @@ func pickerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 
 	case wmTimer:
+		if s != nil && wParam == pickerHeartbeatTimerID {
+			s.heartbeat.Store(time.Now().UnixNano())
+			return 0
+		}
 		if wParam == pickerTimeoutTimerID {
 			_, _, _ = procKillTimer.Call(hwnd, pickerTimeoutTimerID)
 			_, _, _ = procDestroyWindow.Call(hwnd)
@@ -619,6 +703,7 @@ func pickerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 
 	case wmDestroy:
 		_, _, _ = procKillTimer.Call(hwnd, pickerTimeoutTimerID)
+		_, _, _ = procKillTimer.Call(hwnd, pickerHeartbeatTimerID)
 		_, _, _ = procPostQuitMessage.Call(0)
 		return 0
 	}

@@ -548,6 +548,7 @@ func isAFKNeverSuspend(name string) bool {
 		"applicationframehost.exe", "systemsettings.exe", "taskmgr.exe", "explorer.exe",
 		"hipsdaemon.exe", "hipstray.exe", "usysdiag.exe", "wsctrlsvc.exe", "msmpeng.exe",
 		"antigravity.exe", "omnicode.exe", "zcode.exe", "code.exe", "cursor.exe", "windsurf.exe",
+		"gemini.exe", "geminiconnector.exe", "geminiapplauncher.exe",
 		"msedge.exe", "chrome.exe", "firefox.exe", "brave.exe", "wechat.exe", "weixin.exe",
 		"msedgewebview2.exe", "webview2.exe", "wechatappex.exe", "douyin.exe", "douyin_tray.exe",
 		"baidunetdisk.exe", "baidunetdiskrender.exe", "qq.exe", "qqex.exe", "videobox.exe",
@@ -569,6 +570,9 @@ func isAFKBackgroundPollSpawner(name string) bool {
 }
 
 func (e *Engine) stepAFKSpawnFreeze(s Sample, a *Assessment, family map[uint32]bool, guardActive bool) {
+	// Undo any suspensions left behind by a previous instance that exited without resuming.
+	e.RecoverLeftoverAFKSuspensions()
+
 	idleDur := proc.UserIdleDuration()
 	activeFullscreen := a.FullscreenQuiet && idleDur < 5*time.Minute
 	if !guardActive || activeFullscreen || !e.cfg.Actions.SuppressSpawnStorm {
@@ -591,11 +595,12 @@ func (e *Engine) stepAFKSpawnFreeze(s Sample, a *Assessment, family map[uint32]b
 	}
 
 	e.afkMu.Lock()
+	stateDirty := false
 	for pid := range e.afkFrozenPIDs {
 		p, ok := alive[pid]
 		if !ok {
-			delete(e.afkFrozenPIDs, pid)
-			delete(e.afkParentPIDs, pid)
+			e.afkDropTrackingLocked(pid)
+			stateDirty = true
 			continue
 		}
 		inFG := family[pid] || family[p.ParentPID]
@@ -605,23 +610,23 @@ func (e *Engine) stepAFKSpawnFreeze(s Sample, a *Assessment, family map[uint32]b
 			}
 		}
 		if inFG && idleDur < 35*time.Second {
-			_ = proc.ResumeProcess(pid)
-			delete(e.afkFrozenPIDs, pid)
-			delete(e.afkParentPIDs, pid)
+			e.afkResumeLocked(pid)
+			stateDirty = true
 			continue
 		}
 		if p.SessionID == 0 || e.isProtectedProc(p.PID, p.Name) || isAFKNeverSuspend(p.Name) {
-			_ = proc.ResumeProcess(pid)
-			delete(e.afkFrozenPIDs, pid)
-			delete(e.afkParentPIDs, pid)
+			e.afkResumeLocked(pid)
+			stateDirty = true
 			continue
 		}
-		// While user is active (!isDeepAFK), never keep arbitrary processes suspended;
-		// only retain verified headless pollers or explicitly configured storm hosts.
-		if !isDeepAFK && !isAFKBackgroundPollSpawner(p.Name) && !e.isUserSuppressedSpawner(p.Name) && !isKnownStormHost(p.Name) {
-			_ = proc.ResumeProcess(pid)
-			delete(e.afkFrozenPIDs, pid)
-			delete(e.afkParentPIDs, pid)
+		// While the user is at the keyboard (!isDeepAFK) only verified headless background
+		// pollers may stay pulse-gated. Every interactive app — and every storm host or
+		// auto-learned spawner such as Electron suites (Gemini, etc.) — is released
+		// immediately instead of being kept frozen behind 45s heartbeat pulses.
+		if !isDeepAFK && !isAFKBackgroundPollSpawner(p.Name) {
+			e.afkResumeLocked(pid)
+			stateDirty = true
+			continue
 		}
 	}
 
@@ -629,39 +634,39 @@ func (e *Engine) stepAFKSpawnFreeze(s Sample, a *Assessment, family map[uint32]b
 		e.afkLastPulseAt = s.At
 		pulsed := make([]uint32, 0, len(e.afkFrozenPIDs))
 		for pid := range e.afkFrozenPIDs {
-			_ = proc.ResumeProcess(pid)
+			e.afkResumeForPulseLocked(pid)
 			pulsed = append(pulsed, pid)
 		}
 		e.afkMu.Unlock()
+		if stateDirty {
+			e.persistAFKSuspensionState()
+		}
 		go func(pids []uint32) {
 			time.Sleep(1200 * time.Millisecond)
-			if proc.UserIdleDuration() < 2*time.Second {
-				fg := proc.ForegroundPID()
-				e.afkMu.Lock()
-				for _, pid := range pids {
-					if _, stillTracked := e.afkFrozenPIDs[pid]; !stillTracked {
-						continue
-					}
-					if pid == fg || e.afkParentPIDs[pid] == fg {
-						delete(e.afkFrozenPIDs, pid)
-						delete(e.afkParentPIDs, pid)
-						continue
-					}
-					_ = proc.SuspendProcess(pid)
-				}
-				e.afkMu.Unlock()
-				return
+			userBack := proc.UserIdleDuration() < 2*time.Second
+			var fg uint32
+			if userBack {
+				fg = proc.ForegroundPID()
 			}
 			e.afkMu.Lock()
 			for _, pid := range pids {
-				if _, stillTracked := e.afkFrozenPIDs[pid]; stillTracked {
-					_ = proc.SuspendProcess(pid)
+				if _, stillTracked := e.afkFrozenPIDs[pid]; !stillTracked {
+					continue
 				}
+				if userBack && (pid == fg || e.afkParentPIDs[pid] == fg) {
+					e.afkDropTrackingLocked(pid)
+					continue
+				}
+				e.afkReSuspendLocked(pid)
 			}
 			e.afkMu.Unlock()
+			e.persistAFKSuspensionState()
 		}(pulsed)
 	} else {
 		e.afkMu.Unlock()
+		if stateDirty {
+			e.persistAFKSuspensionState()
+		}
 	}
 
 	selfPID := uint32(os.Getpid())
@@ -675,11 +680,15 @@ func (e *Engine) stepAFKSpawnFreeze(s Sample, a *Assessment, family map[uint32]b
 	candidatePIDs := make(map[uint32]string)
 
 	for _, p := range s.Procs {
-		if e.isUserSuppressedSpawner(p.Name) || isKnownStormHost(p.Name) {
-			candidatePIDs[p.PID] = p.Name
+		if isAFKBackgroundPollSpawner(p.Name) {
+			if isDeepAFK || e.lastLeakSuspected || a.SpawnRatePerMin >= 12 {
+				candidatePIDs[p.PID] = p.Name
+			}
 			continue
 		}
-		if (e.lastLeakSuspected || a.SpawnRatePerMin >= 12) && isAFKBackgroundPollSpawner(p.Name) {
+		// Storm hosts and user-suppressed spawners are frozen only during deep AFK
+		// (user away >= 3 minutes) and are always woken the moment the user returns.
+		if isDeepAFK && (e.isUserSuppressedSpawner(p.Name) || isKnownStormHost(p.Name)) {
 			candidatePIDs[p.PID] = p.Name
 		}
 	}
@@ -722,9 +731,7 @@ func (e *Engine) stepAFKSpawnFreeze(s Sample, a *Assessment, family map[uint32]b
 		if inFG && idleDur < 35*time.Second {
 			continue
 		}
-		if err := proc.SuspendProcess(pid); err == nil {
-			e.afkFrozenPIDs[pid] = p.Name
-			e.afkParentPIDs[pid] = p.ParentPID
+		if err := e.afkSuspendLocked(pid, p); err == nil {
 			if e.afkLastPulseAt.IsZero() {
 				e.afkLastPulseAt = s.At
 			}
@@ -743,6 +750,9 @@ func (e *Engine) stepAFKSpawnFreeze(s Sample, a *Assessment, family map[uint32]b
 		}
 	}
 	e.afkMu.Unlock()
+	if len(newlyFrozen) > 0 {
+		e.persistAFKSuspensionState()
+	}
 
 	var frozenNames []string
 	for nm := range nameSet {
@@ -811,12 +821,13 @@ func (e *Engine) ensureAFKWatchdog() {
 				}
 			}
 			for _, pid := range wakePIDs {
-				_ = proc.ResumeProcess(pid)
-				delete(e.afkFrozenPIDs, pid)
-				delete(e.afkParentPIDs, pid)
+				e.afkResumeLocked(pid)
 			}
 			emptyAfter := len(e.afkFrozenPIDs) == 0
 			e.afkMu.Unlock()
+			if len(wakePIDs) > 0 {
+				e.persistAFKSuspensionState()
+			}
 			if emptyAfter {
 				e.afkMu.Lock()
 				e.afkWatchdogRunning = false
@@ -834,18 +845,27 @@ func (e *Engine) resumeAllAFKFrozen() {
 		return
 	}
 	toResume := make(map[uint32]string, len(e.afkFrozenPIDs))
+	depths := make(map[uint32]int, len(e.afkFrozenPIDs))
 	for pid, name := range e.afkFrozenPIDs {
 		toResume[pid] = name
+		d := e.afkSuspendDepth[pid]
+		if d < 1 {
+			d = 1
+		}
+		depths[pid] = d
 	}
 	e.afkFrozenPIDs = map[uint32]string{}
 	e.afkParentPIDs = map[uint32]uint32{}
+	e.afkSuspendDepth = map[uint32]int{}
+	e.afkFrozenCreate = map[uint32]int64{}
 	e.afkMu.Unlock()
 
 	var resumed []journal.Target
 	for pid, name := range toResume {
-		_ = proc.ResumeProcess(pid)
+		_ = proc.ResumeProcessTimes(pid, depths[pid])
 		resumed = append(resumed, journal.Target{PID: pid, Name: name})
 	}
+	saveAFKSuspendedState(nil)
 	if len(resumed) > 0 {
 		e.record(journal.Entry{
 			Kind:    "storm_throttle",

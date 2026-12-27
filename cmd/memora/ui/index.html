@@ -426,7 +426,10 @@
                     </button>
                     <button class="btn-sm" id="btn-add-wl-btn" onclick="addWhitelistFromInput()">+ 添加白名单</button>
                   </div>
-                  <div class="whitelist-chips" id="whitelist-chips"></div>
+                  <div class="whitelist-chips-wrap" id="whitelist-chips-wrap">
+                    <div class="whitelist-chips" id="whitelist-chips"></div>
+                    <button class="wl-toggle-btn" id="btn-wl-toggle" style="display:none" onclick="toggleWhitelistExpanded()"></button>
+                  </div>
                 </div>
                 <div class="proc-toolbar" id="proc-toolbar">
                   <div class="filter-slider-thumb" id="filter-slider-thumb"></div>

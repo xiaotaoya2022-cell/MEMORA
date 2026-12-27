@@ -1597,34 +1597,86 @@ const SVG = {
       dl.innerHTML = list.map(n => '<option value="' + esc(n) + '"></option>').join("");
     }
 
+    let whitelistExpanded = false;
+    let lastWhitelistCount = 0;
+
+    function toggleWhitelistExpanded() {
+      whitelistExpanded = !whitelistExpanded;
+      const el = document.getElementById("whitelist-chips");
+      if (el) applyWhitelistToggleState(el);
+    }
+
+    function applyWhitelistToggleState(el) {
+      const btn = document.getElementById("btn-wl-toggle");
+      if (!btn || !el) return;
+      const isEn = currentLang === "en-US";
+      const n = lastWhitelistCount;
+      if (n <= 0) {
+        btn.style.display = "none";
+        el.classList.remove("is-expanded");
+        return;
+      }
+      el.classList.toggle("is-expanded", whitelistExpanded);
+      const overflow = el.scrollHeight > el.clientHeight + 2;
+      if (!whitelistExpanded && !overflow) {
+        btn.style.display = "none";
+        return;
+      }
+      btn.style.display = "inline-flex";
+      btn.textContent = whitelistExpanded
+        ? (isEn ? ("Collapse · " + n + " rules") : ("收起白名单 · 共 " + n + " 项"))
+        : (isEn ? ("Show all " + n + " rules") : ("展开全部 · 共 " + n + " 项"));
+    }
+
     function renderWhitelistChips(list, runningNames) {
       const el = document.getElementById("whitelist-chips");
       if (!el) return;
       const isEn = currentLang === "en-US";
       if (!list || list.length === 0) {
-        el.innerHTML = '<span class="card-sub">' + (isEn ? 'No custom whitelist entries yet' : '暂无手动白名单（点击下方进程行「+ 白名单」或上方输入/选择任意进程即可永久保护）') + '</span>';
+        lastWhitelistCount = 0;
+        const sig0 = "empty|" + currentLang;
+        if (el.dataset.wlSig !== sig0) {
+          el.dataset.wlSig = sig0;
+          el.innerHTML = '<span class="card-sub">' + (isEn ? 'No custom whitelist entries yet' : '暂无手动白名单（点击下方进程行「+ 白名单」或上方输入/选择任意进程即可永久保护）') + '</span>';
+        }
+        applyWhitelistToggleState(el);
         return;
       }
       const running = Array.isArray(runningNames) ? runningNames : [];
-      el.innerHTML = list.map(n => {
+      const parts = [];
+      list.forEach(n => {
         const isDir = String(n).toLowerCase().startsWith("dir:");
         if (isDir) {
           const dirPath = String(n).slice(4);
-          const parts = dirPath.split(/[\\/]+/).filter(Boolean);
-          const shortName = parts.length ? parts[parts.length - 1] : dirPath;
+          const segs = dirPath.split(/[\\/]+/).filter(Boolean);
+          const shortName = segs.length ? segs[segs.length - 1] : dirPath;
           const label = (isEn ? "Dir: " : "目录: ") + shortName;
           const tip = (isEn ? "Directory suite rule: " : "目录连坐规则：") + dirPath;
-          return '<span class="wl-chip is-dir" title="' + esc(tip) + '"><span class="wl-dot active"></span>' + esc(label) +
-            '<button title="' + (isEn ? 'Remove from whitelist' : '移出白名单') + '" onclick="removeWhitelistName(\'' + esc(n).replace(/\\/g, "\\\\").replace(/'/g, "\\'") + '\')">×</button></span>';
+          parts.push({
+            sig: "d|" + n,
+            html: '<span class="wl-chip is-dir" title="' + esc(tip) + '"><span class="wl-dot active"></span>' + esc(label) +
+              '<button title="' + (isEn ? 'Remove from whitelist' : '移出白名单') + '" onclick="removeWhitelistName(\'' + esc(n).replace(/\\/g, "\\\\").replace(/'/g, "\\'") + '\')">×</button></span>',
+          });
+          return;
         }
         const matchedCount = running.filter(rn => matchesWhitelistRule(rn, n)).length;
         const dotCls = matchedCount > 0 ? "wl-dot active" : "wl-dot";
         const dotTitle = matchedCount > 0
           ? (isEn ? ("Active: matches " + matchedCount + " running process name(s)") : ("生效中：已匹配当前 " + matchedCount + " 类运行中进程"))
           : (isEn ? "Saved: will protect automatically when started" : "已保存：进程启动后将自动永久保护");
-        return '<span class="wl-chip" title="' + esc(dotTitle) + '"><span class="' + dotCls + '"></span>' + esc(n) +
-          '<button title="' + (isEn ? 'Remove from whitelist' : '移出白名单') + '" onclick="removeWhitelistName(\'' + esc(n).replace(/'/g, "\\'") + '\')">×</button></span>';
-      }).join("");
+        parts.push({
+          sig: "p|" + n + "|" + matchedCount,
+          html: '<span class="wl-chip" title="' + esc(dotTitle) + '"><span class="' + dotCls + '"></span>' + esc(n) +
+            '<button title="' + (isEn ? 'Remove from whitelist' : '移出白名单') + '" onclick="removeWhitelistName(\'' + esc(n).replace(/'/g, "\\'") + '\')">×</button></span>',
+        });
+      });
+      const sig = currentLang + "||" + parts.map(p => p.sig).join("\u0001");
+      if (el.dataset.wlSig !== sig) {
+        el.dataset.wlSig = sig;
+        el.innerHTML = parts.map(p => p.html).join("");
+      }
+      lastWhitelistCount = list.length;
+      applyWhitelistToggleState(el);
     }
 
     let lastConsumedPickID = 0;

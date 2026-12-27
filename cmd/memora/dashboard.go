@@ -1775,19 +1775,31 @@ func (d *dashboardServer) executeWindowPicker() (proc.WindowPickResult, bool) {
 	d.mu.RLock()
 	lang := d.cfg.Language
 	managedSlice := d.managed
+	wlCopy := append([]string(nil), d.cfg.Whitelist...)
 	d.mu.RUnlock()
+
+	// Best-effort refresh of the whitelist from the live engine. The picker overlay must
+	// appear immediately even if the engine loop is busy or wedged on a frozen target,
+	// so the round-trip is bounded to 200ms and falls back to the cached snapshot.
+	if d.runOnEngine != nil {
+		fresh := make(chan []string, 1)
+		go func() {
+			_ = d.runOnEngine(func(eng *engine.Engine) {
+				fresh <- eng.Whitelist()
+			})
+		}()
+		select {
+		case w := <-fresh:
+			wlCopy = w
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 
 	managedSet := make(map[uint32]bool, len(managedSlice))
 	for _, m := range managedSlice {
 		managedSet[m.PID] = true
 	}
 
-	var wlCopy []string
-	if d.runOnEngine != nil {
-		_ = d.runOnEngine(func(eng *engine.Engine) {
-			wlCopy = eng.Whitelist()
-		})
-	}
 	isWL := func(pid uint32, name string) bool {
 		if len(wlCopy) == 0 {
 			return false
@@ -1853,8 +1865,10 @@ func (d *dashboardServer) handlePickWindow(w http.ResponseWriter, r *http.Reques
 	if hwnd != 0 {
 		if v, _, _ := procIsWindowVisible.Call(hwnd); v != 0 {
 			wasVisible = true
-			_, _, _ = procShowWindow.Call(hwnd, swHide)
-			time.Sleep(80 * time.Millisecond)
+			// Hide through the dashboard's own UI thread (non-blocking) so a busy or
+			// wedged window procedure can never hold up the pick request.
+			_, _, _ = procPostMessage.Call(hwnd, wmDashAction, dashActHide, 0)
+			time.Sleep(120 * time.Millisecond)
 		}
 	}
 

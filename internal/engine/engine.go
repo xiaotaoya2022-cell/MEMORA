@@ -195,6 +195,9 @@ type Engine struct {
 	afkMu              sync.Mutex
 	afkFrozenPIDs      map[uint32]string
 	afkParentPIDs      map[uint32]uint32
+	afkSuspendDepth    map[uint32]int   // owned suspend count per frozen PID (paired suspend/resume accounting)
+	afkFrozenCreate    map[uint32]int64 // PID -> create time (FILETIME) to guard against PID reuse in crash recovery
+	afkRecoveredOnce   bool
 	afkLastPulseAt     time.Time
 	afkWatchdogRunning bool
 	lastSystemWSFlush  time.Time
@@ -229,6 +232,8 @@ func New(cfg config.Config, jr *journal.Journal) *Engine {
 		seenPIDs:          map[uint32]bool{},
 		afkFrozenPIDs:     map[uint32]string{},
 		afkParentPIDs:     map[uint32]uint32{},
+		afkSuspendDepth:   map[uint32]int{},
+		afkFrozenCreate:   map[uint32]int64{},
 		procYieldMB:       map[string]float64{},
 		lastServiceHealAt: map[string]time.Time{},
 		stormLogAt:        map[string]time.Time{},
