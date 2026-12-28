@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 
 	"memora/internal/config"
@@ -281,4 +283,87 @@ func TestEdgeHorizonThermalSamplerAndFormatting(t *testing.T) {
 		t.Fatalf("GPU temperature out of plausible bounds: %.1fC", gpuC)
 	}
 	t.Logf("thermal probe: CPU(has=%v %.1fC) GPU(has=%v %.1fC)", hasCPU, cpuC, hasGPU, gpuC)
+}
+
+func TestEdgeHorizonUsageReadout(t *testing.T) {
+	line, col := fmtEdgeUsageLine(23.4, true, 4.2, true)
+	if line != "CPU 23% · GPU 4%" || col != 0x00554133 {
+		t.Fatalf("normal usage line = %q col=0x%08x", line, col)
+	}
+	lineBusy, colBusy := fmtEdgeUsageLine(64.0, true, 12.0, true)
+	if lineBusy != "CPU 64% · GPU 12%" || colBusy != 0x000953B4 {
+		t.Fatalf("busy usage line = %q col=0x%08x", lineBusy, colBusy)
+	}
+	lineHot, colHot := fmtEdgeUsageLine(35.0, true, 91.6, true)
+	if lineHot != "CPU 35% · GPU 92%" || colHot != 0x002626DC {
+		t.Fatalf("hot usage line = %q col=0x%08x", lineHot, colHot)
+	}
+	linePartial, _ := fmtEdgeUsageLine(0, false, 7.0, true)
+	if linePartial != "CPU --% · GPU 7%" {
+		t.Fatalf("partial usage line = %q", linePartial)
+	}
+	lineMissing, _ := fmtEdgeUsageLine(0, false, 0, false)
+	if lineMissing != "CPU --% · GPU --%" {
+		t.Fatalf("missing usage line = %q", lineMissing)
+	}
+
+	// parseGPUCounterPID must read the pid from GPU Engine instance names.
+	for _, tc := range []struct {
+		name string
+		pid  uint32
+		ok   bool
+	}{
+		{"pid_119192_luid_0x00000000_0x00013114_phys_0_eng_0_engtype_3d", 119192, true},
+		{"pid_4_luid_0x00000000_0x00013114_phys_0_eng_9_engtype_copy", 4, true},
+		{"gpu_engine_without_pid", 0, false},
+	} {
+		u, _ := syscall.UTF16FromString(tc.name)
+		pid, ok := parseGPUCounterPID(&u[0])
+		if ok != tc.ok || (ok && pid != tc.pid) {
+			t.Fatalf("parseGPUCounterPID(%q) = (%d,%v), want (%d,%v)", tc.name, pid, ok, tc.pid, tc.ok)
+		}
+	}
+	if _, ok := parseGPUCounterPID(nil); ok {
+		t.Fatalf("parseGPUCounterPID(nil) must fail")
+	}
+
+	// Readout hit-test geometry: only when expanded and inside the text column.
+	w := &edgeHorizonWidget{expandProg: 0.9, cardTop: 10, cardBottom: 60, textLeft1x: 60, textRight1x: 220}
+	if w.hitTestReadout(100, 30) != true {
+		t.Fatalf("expected point inside text column to hit readout")
+	}
+	if w.hitTestReadout(30, 30) != false {
+		t.Fatalf("ring-side point must not hit readout")
+	}
+	if w.hitTestReadout(100, 70) != false {
+		t.Fatalf("vertical overshoot must not hit readout")
+	}
+	w.expandProg = 0.2
+	if w.hitTestReadout(100, 30) != false {
+		t.Fatalf("collapsed capsule must not hit readout")
+	}
+
+	// Usage sampler smoke test: CPU via GetSystemTimes deltas, GPU via PDH.
+	us := newEdgeUsageSampler()
+	defer us.Close()
+	us.Prime()
+	time.Sleep(260 * time.Millisecond)
+	cpuPct, hasUsageCPU, gpuPct, hasUsageGPU := us.Sample()
+	if hasUsageCPU && (cpuPct < 0 || cpuPct > 100) {
+		t.Fatalf("CPU usage out of bounds: %.1f%%", cpuPct)
+	}
+	if !hasUsageCPU {
+		t.Fatalf("expected CPU usage sample after Prime + 260ms")
+	}
+	if hasUsageGPU && (gpuPct < 0 || gpuPct > 100) {
+		t.Fatalf("GPU usage out of bounds: %.1f%%", gpuPct)
+	}
+	t.Logf("usage probe: CPU(has=%v %.1f%%) GPU(has=%v %.1f%%)", hasUsageCPU, cpuPct, hasUsageGPU, gpuPct)
+
+	// A follow-up sample over a fresh window keeps reporting valid percentages.
+	time.Sleep(90 * time.Millisecond)
+	_, hasCPU2, _, _ := us.Sample()
+	if !hasCPU2 {
+		t.Fatalf("expected CPU usage sample on second call 90ms later")
+	}
 }

@@ -58,8 +58,9 @@ const (
 	idcHand    = 32649
 	idcSizeAll = 32646
 
-	edgeTimerAnimID = 101
-	edgeTimerNetID  = 102
+	edgeTimerAnimID  = 101
+	edgeTimerNetID   = 102
+	edgeTimerUsageID = 103
 
 	ifTypeLoopback    = 24
 	ifTypeTunnel      = 131
@@ -611,6 +612,7 @@ type edgeHorizonWidget struct {
 	periodActive   bool
 	netSampler     *edgeNetSampler
 	thermalSampler *edgeThermalSampler
+	usageSampler   *edgeUsageSampler
 
 	downBps    float64
 	upBps      float64
@@ -619,9 +621,18 @@ type edgeHorizonWidget struct {
 	hasCPUTemp bool
 	hasGPUTemp bool
 
+	// Hover readout: CPU/GPU usage shown instead of temperatures while the pointer
+	// rests on the expanded card's text column (hovering the gauge ring is unchanged).
+	usageCPUPct  float64
+	hasUsageCPU  bool
+	usageGPUPct  float64
+	hasUsageGPU  bool
+	usageTimerOn bool
+
 	hovering            bool
 	trackingMouse       bool
 	ringHovered         bool
+	readoutHovered      bool
 	suppressUntilLeave  bool
 	leaveTimerPending   bool
 	leaveDeadline       time.Time
@@ -673,14 +684,16 @@ type edgeHorizonWidget struct {
 	fontPct    uintptr
 
 	// Cached window position & hit-test geometry.
-	winX       int32
-	winY       int32
-	winW       int32
-	winH       int32
-	ringCX     float64
-	ringCY     float64
-	ringOuterR float64
-	cardLeft   float64
+	winX        int32
+	winY        int32
+	winW        int32
+	winH        int32
+	ringCX      float64
+	ringCY      float64
+	ringOuterR  float64
+	textLeft1x  float64
+	textRight1x float64
+	cardLeft    float64
 	cardRight  float64
 	cardTop    float64
 	cardBottom float64
@@ -704,6 +717,7 @@ func initEdgeHorizon(
 		parentHwnd:     parentHwnd,
 		netSampler:     newEdgeNetSampler(),
 		thermalSampler: newEdgeThermalSampler(),
+		usageSampler:   newEdgeUsageSampler(),
 		workRect:       winRect{Left: 0, Top: 0, Right: 1920, Bottom: 1032},
 	}
 	w.state = edgeHorizonSnapshot{
@@ -789,12 +803,16 @@ func closeEdgeHorizon() {
 	hwnd := w.hwnd
 	w.hwnd = 0
 	ts := w.thermalSampler
+	us := w.usageSampler
 	w.mu.Unlock()
 	if hwnd != 0 {
 		_, _, _ = procDestroyWindow.Call(hwnd)
 	}
 	if ts != nil {
 		ts.Close()
+	}
+	if us != nil {
+		us.Close()
 	}
 }
 
@@ -913,11 +931,21 @@ func edgeHorizonWndProc(h uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 					if w.thermalSampler != nil {
 						w.cpuTempC, w.hasCPUTemp, w.gpuTempC, w.hasGPUTemp = w.thermalSampler.Sample()
 					}
+					if w.readoutHovered && w.usageSampler != nil {
+						w.usageCPUPct, w.hasUsageCPU, w.usageGPUPct, w.hasUsageGPU = w.usageSampler.Sample()
+					}
 					w.renderLayered()
 				}
 			}
 		case edgeTimerAnimID:
 			w.stepAnimation()
+		case edgeTimerUsageID:
+			_, _, _ = procKillTimer.Call(h, edgeTimerUsageID)
+			w.usageTimerOn = false
+			if w.readoutHovered && w.usageSampler != nil {
+				w.usageCPUPct, w.hasUsageCPU, w.usageGPUPct, w.hasUsageGPU = w.usageSampler.Sample()
+				w.renderLayered()
+			}
 		}
 		return 0
 
@@ -963,8 +991,22 @@ func edgeHorizonWndProc(h uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 
 		nextRingHover := w.hitTestRing(mx, my)
+		needRender := false
 		if nextRingHover != w.ringHovered {
 			w.ringHovered = nextRingHover
+			needRender = true
+		}
+		nextReadoutHover := !nextRingHover && w.hitTestReadout(mx, my)
+		if nextReadoutHover != w.readoutHovered {
+			w.readoutHovered = nextReadoutHover
+			if nextReadoutHover {
+				w.beginReadoutUsageSample()
+			} else {
+				w.cancelReadoutUsageSample()
+			}
+			needRender = true
+		}
+		if needRender {
 			w.renderLayered()
 		}
 		return 0
@@ -973,6 +1015,7 @@ func edgeHorizonWndProc(h uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		w.trackingMouse = false
 		w.suppressUntilLeave = false
 		w.ringHovered = false
+		w.cancelReadoutUsageSample()
 		if !w.dragging && w.hovering {
 			if !w.autoRetractPending {
 				w.leaveTimerPending = true
@@ -1001,6 +1044,7 @@ func edgeHorizonWndProc(h uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		w.dragVelX = 0
 		w.leaveTimerPending = false
 		w.autoRetractPending = false
+		w.cancelReadoutUsageSample()
 		w.dragging = true
 		w.dragMoved = false
 		_, _, _ = procSetCapture.Call(h)
@@ -1109,6 +1153,7 @@ func edgeHorizonWndProc(h uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case wmDestroy:
 		w.ensureAnimTimer(false)
 		w.ensureNetTimer(false)
+		w.cancelReadoutUsageSample()
 		w.destroySurfaceLocked()
 		return 0
 	}
@@ -1130,6 +1175,42 @@ func (w *edgeHorizonWidget) hitTestRing(mx, my int32) bool {
 func (w *edgeHorizonWidget) hitTestCard(mx, my int32) bool {
 	return float64(mx) >= w.cardLeft && float64(mx) <= w.cardRight &&
 		float64(my) >= w.cardTop && float64(my) <= w.cardBottom
+}
+
+// hitTestReadout reports whether the pointer is over the expanded card's text column
+// (the "MEMORA / CPU·GPU / status" readout region next to the gauge ring). While
+// hovered there the telemetry line switches from temperatures to CPU/GPU usage.
+func (w *edgeHorizonWidget) hitTestReadout(mx, my int32) bool {
+	if w.expandProg < 0.45 {
+		return false
+	}
+	fy := float64(my)
+	if fy < w.cardTop || fy > w.cardBottom {
+		return false
+	}
+	fx := float64(mx)
+	return fx >= w.textLeft1x-2 && fx <= w.textRight1x+4
+}
+
+// beginReadoutUsageSample primes the usage sampler and schedules a quick follow-up
+// sample so CPU/GPU utilization appears ~200ms after the pointer enters the readout.
+func (w *edgeHorizonWidget) beginReadoutUsageSample() {
+	if w.usageSampler != nil {
+		w.usageSampler.Prime()
+	}
+	if w.hwnd != 0 && !w.usageTimerOn {
+		_, _, _ = procSetTimer.Call(w.hwnd, edgeTimerUsageID, 220, 0)
+		w.usageTimerOn = true
+	}
+}
+
+// cancelReadoutUsageSample leaves readout-hover mode and restores the temperature line.
+func (w *edgeHorizonWidget) cancelReadoutUsageSample() {
+	w.readoutHovered = false
+	if w.usageTimerOn && w.hwnd != 0 {
+		_, _, _ = procKillTimer.Call(w.hwnd, edgeTimerUsageID)
+		w.usageTimerOn = false
+	}
 }
 
 func (w *edgeHorizonWidget) triggerOptimize() {
@@ -1270,6 +1351,7 @@ func (w *edgeHorizonWidget) syncVisibilityAndPaint() {
 			w.visible = false
 			w.hovering = false
 			w.ringHovered = false
+			w.cancelReadoutUsageSample()
 			w.expandProg = 0
 			w.expandVel = 0
 			w.targetExpand = 0
@@ -1481,6 +1563,7 @@ func (w *edgeHorizonWidget) stepAnimation() {
 		w.autoRetractPending = false
 		w.hovering = false
 		w.ringHovered = false
+		w.cancelReadoutUsageSample()
 		w.targetExpand = 0
 		if w.trackingMouse {
 			w.suppressUntilLeave = true
@@ -2002,6 +2085,8 @@ func (w *edgeHorizonWidget) renderLayered() {
 		w.ringCX = ringCX * 0.5
 		w.ringCY = ringCY * 0.5
 		w.ringOuterR = ringOuterR * 0.5
+		w.textLeft1x = textLeft * 0.5
+		w.textRight1x = textRight * 0.5
 
 		rX0 := maxInt(0, int(math.Floor(ringCX-ringOuterR-3)))
 		rX1 := minInt(int(ssW)-1, int(math.Ceil(ringCX+ringOuterR+3)))
@@ -2125,8 +2210,15 @@ func (w *edgeHorizonWidget) renderLayered() {
 				}
 				drawTextLine(w.ssMemDC, pillText, &rcPill, dtCenter|dtSingleLine|dtVCenter)
 
-				// Row 2: Native Hardware CPU & GPU Thermal Telemetry
-				tempLine, tempCol := fmtEdgeTempLine(w.cpuTempC, w.hasCPUTemp, w.gpuTempC, w.hasGPUTemp)
+				// Row 2: Native Hardware Telemetry — CPU/GPU temperatures by default; while
+				// the pointer rests on the readout column, show CPU/GPU utilization instead.
+				var tempLine string
+				var tempCol uint32
+				if w.readoutHovered {
+					tempLine, tempCol = fmtEdgeUsageLine(w.usageCPUPct, w.hasUsageCPU, w.usageGPUPct, w.hasUsageGPU)
+				} else {
+					tempLine, tempCol = fmtEdgeTempLine(w.cpuTempC, w.hasCPUTemp, w.gpuTempC, w.hasGPUTemp)
+				}
 				_, _, _ = procSelectObject.Call(w.ssMemDC, w.fontNet)
 				_, _, _ = procSetTextColor.Call(w.ssMemDC, uintptr(tempCol))
 				rcNet := winRect{
@@ -2373,6 +2465,45 @@ func fmtEdgeTempLine(cpuC float64, hasCPU bool, gpuC float64, hasGPU bool) (stri
 	case maxT >= 88.0:
 		return line, 0x002626DC // #DC2626 Red 600
 	case maxT >= 75.0:
+		return line, 0x000953B4 // #B45309 Amber 700
+	default:
+		return line, 0x00554133 // #334155 Slate 700
+	}
+}
+
+// fmtEdgeUsageLine formats the hover readout line with CPU/GPU utilization percentages
+// (shown while the pointer rests on the text column, replacing fmtEdgeTempLine output).
+func fmtEdgeUsageLine(cpuPct float64, hasCPU bool, gpuPct float64, hasGPU bool) (string, uint32) {
+	clampPct := func(v float64) float64 {
+		if v < 0 {
+			return 0
+		}
+		if v > 100 {
+			return 100
+		}
+		return v
+	}
+	cpuStr := "--%"
+	if hasCPU {
+		cpuStr = fmt.Sprintf("%.0f%%", math.Round(clampPct(cpuPct)))
+	}
+	gpuStr := "--%"
+	if hasGPU {
+		gpuStr = fmt.Sprintf("%.0f%%", math.Round(clampPct(gpuPct)))
+	}
+	line := fmt.Sprintf("CPU %s · GPU %s", cpuStr, gpuStr)
+
+	maxU := 0.0
+	if hasCPU && cpuPct > maxU {
+		maxU = cpuPct
+	}
+	if hasGPU && gpuPct > maxU {
+		maxU = gpuPct
+	}
+	switch {
+	case maxU >= 85.0:
+		return line, 0x002626DC // #DC2626 Red 600
+	case maxU >= 60.0:
 		return line, 0x000953B4 // #B45309 Amber 700
 	default:
 		return line, 0x00554133 // #334155 Slate 700
