@@ -218,7 +218,7 @@ The structural divergence between process working sets (7.2 GB), private commit 
 
 ## Project Status
 
-Current release: **v0.4.0** (single binary with zero external Go runtime dependencies `CGO_ENABLED=0`, including official NSIS setup installer `*-setup.exe` and standalone **Dispatch & Truth Center** desktop interface).
+Current release: **v0.4.1 (preview)** (single binary with zero external Go runtime dependencies `CGO_ENABLED=0`, including official NSIS setup installer `*-setup.exe` and standalone **Dispatch & Truth Center** desktop interface).
 
 Core capabilities and engineering highlights:
 

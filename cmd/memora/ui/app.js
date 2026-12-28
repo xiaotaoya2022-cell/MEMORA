@@ -607,7 +607,7 @@ const SVG = {
       const lg = lgWrap.data || {};
       const isGuard = s.mode === "guard";
 
-      document.getElementById("ver-pill").textContent = "v" + (s.version || "0.4.0");
+      document.getElementById("ver-pill").textContent = "v" + (s.version || "0.4.1");
       const adminPill = document.getElementById("admin-pill");
       if (s.is_admin) {
         adminPill.textContent = t("admin_ok");

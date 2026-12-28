@@ -1,12 +1,12 @@
 ; MEMORA Windows Installer Script (NSIS 3 + Modern UI 2)
-; Build via: makensis.exe /INPUTCHARSET UTF8 /DAPP_VERSION=0.4.0 memora.nsi
+; Build via: makensis.exe /INPUTCHARSET UTF8 /DAPP_VERSION=0.4.1 memora.nsi
 
 Unicode True
 SetCompressor /SOLID lzma
 ManifestDPIAware true
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.4.0"
+  !define APP_VERSION "0.4.1"
 !endif
 !ifndef ROOT_DIR
   !define ROOT_DIR "..\.."
